@@ -82,10 +82,10 @@ uv run python -m stoquant bench-matrix --pilot
 uv run python -m stoquant bench-matrix
 ```
 
-The default command runs the 17-size grid (`2^10` to `2^26` elements) at 4 and 8 bits on the four default paths, 136 cases in total. Keep dense inputs and default paths for standard evidence runs. Readiness checks cover available memory, competing processes, clean Git state, and GPU clock-event reasons. Pilots and readiness overrides are non-evidence. Preserve manifests, build and source provenance, input hashes, correctness results, raw samples, and `summary.csv` unchanged.
+The default command runs the 17-size grid (`2^10` to `2^26` elements) at 4 and 8 bits on the 11 pre-registered paths, 374 cases in total. Keep dense inputs and default paths for standard evidence runs. Readiness checks cover available memory, competing processes, clean Git state, and GPU clock-event reasons. Pilots and readiness overrides are non-evidence. Preserve manifests, build and source provenance, input hashes, correctness results, raw samples, and `summary.csv` unchanged.
 
 Verification covers prescribed-scale and random-word cases, CPU and CUDA bytes and scales, FP64 reconstruction bounds, and empirical means across seeds. It also checks Philox known-answer vectors, stream mapping, malformed records, nonfinite and overflow rejection, saturation, zero, and odd lengths at both widths.
 
 ## Limitations
 
-This measures synthetic-vector compression and reconstruction. It does not measure training accuracy, convergence, network transmission, or federated-learning benefit. Ideal-arithmetic unbiasedness differs from finite-precision and empirical checks. Scalar C speedups do not establish an advantage over every optimized CPU implementation. Resident timings exclude transfers, and graph replay uses a different launch boundary. A run on another machine establishes only the behavior it exercised.
+This measures synthetic-vector compression and reconstruction. It does not measure training accuracy, convergence, network transmission, or federated-learning benefit. Ideal-arithmetic unbiasedness differs from finite-precision and empirical checks. Scalar C speedups do not establish an advantage over every optimized CPU implementation. Resident timings exclude transfers. A run on another machine establishes only the behavior it exercised.

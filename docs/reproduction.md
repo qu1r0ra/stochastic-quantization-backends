@@ -23,7 +23,7 @@ The tables below record the environment used for development and acceptance runs
 | RNG dependency | Random123 v1.14.0, commit `726a093`, vendored in `third_party/random123` |
 | CUDA RNG build flags | `-O2 -arch=native -Inative -Ithird_party/random123/include --Werror all-warnings -Xcompiler /W4 -Xcompiler /WX -Xcompiler /wd4068` |
 | CUDA quantizer build flags | `-O2 -arch=native -Inative -Ithird_party/random123/include --fmad=false --ftz=false --prec-div=true --prec-sqrt=true --Werror all-warnings -Xcompiler /W4 -Xcompiler /WX -Xcompiler /wd4068` |
-| CPU build flags | `/O2 /W4 /WX /std:c11 /fp:strict /Inative /Ithird_party/random123/include` |
+| CPU build flags | `/O2 /W4 /WX /std:c11 /fp:precise /Inative /Ithird_party/random123/include` |
 
 `nvcc --list-gpu-arch` includes `compute_120`, and `nvcc` 13.5 accepted MSVC 19.52 without `-allow-unsupported-compiler`.
 The `/wd4068` flag silences MSVC warnings about CUDA-only pragmas in the vendored Random123 headers.
@@ -161,7 +161,7 @@ Before declaring a code change ready, run `just verify`, which includes Ruff lin
 
 ## Benchmark matrix and snapshots
 
-The benchmark driver measures in-process throughput with `stoquant bench` for the C comparator and the CUDA resident, resident-graph, and host-origin paths at 4 and 8 bits. By default it runs the size sweep: every power of two from $2^{10}$ to $2^{26}$ elements (17 sizes, 136 cases). Each (size, bits) cell is gated on Layer 2 correctness and CPU/CUDA byte parity before timing. Cells run in a seeded random order after a 20-second GPU warm-up, and every path runs as a separate process in each of 24 trials, one per ordering of the four paths. Each timed process first runs untimed repetitions of its path for about one second (at least 10 repetitions). The driver excludes logical CPUs 0 and 1 (physical core 0) from its own affinity before starting any process; children inherit the mask.
+The benchmark driver measures in-process throughput with `stoquant bench` for the 11 pre-registered paths (scalar comparator, AVX2, and CUDA, at the resident, host-origin, and GPU-origin boundaries, pageable and pinned) at 4 and 8 bits. By default it runs the size sweep: every power of two from $2^{10}$ to $2^{26}$ elements (17 sizes, 374 cases). Each (size, bits) cell is gated on Layer 2 correctness and CPU/CUDA byte parity before timing. Cells run in a seeded random order after a 20-second GPU warm-up, and every path runs as a separate process in each of 22 trials, in a Williams design of path orders. Each timed process first runs untimed repetitions of its path for about one second (at least 10 repetitions). The driver does not exclude any logical CPU; on Linux it pins the process to the GPU-local NUMA node's CPUs, and on Windows `--affinity-mask` applies the process affinity. Children inherit the mask.
 
 An evidence sweep refuses to start unless the readiness check passes: at least 4 GiB of physical RAM is available, no other `stoquant` process is running, the git tree is clean, and the GPU reports no active clock-event reason other than `GpuIdle`. There is no reboot-age or open-window limit; uptime is recorded as context. Start evidence commands through `just` or `uv run python -m stoquant <command>`; the installed `stoquant` console command runs as a process of that name and so fails the check. `--ignore-readiness` runs anyway and marks the snapshot non-evidence; a dirty tree needs `--allow-dirty` as well.
 
@@ -173,11 +173,11 @@ An evidence sweep refuses to start unless the readiness check passes: at least 4
 # Pilot: four sizes (2^10, 2^14, 2^20, 2^26), both bit widths, into results/pilots/ (never evidence)
 just bench-matrix --pilot
 
-# Build the CUDA executable and run the 136-case size sweep
+# Build the CUDA executable and run the 374-case size sweep (11 paths, 22 trials)
 just bench-matrix
 
-# Extended sweep: GPU-origin paths and pinned transfers (nine paths, trials a multiple of 18)
-just bench-matrix --boundaries gpu-origin --transfer-policies pageable pinned --trials 18
+# CPU-only subset: scalar comparator and AVX2 paths, pageable only
+just bench-matrix --backends cpu cpu-avx2
 
 # Input families (non-dense snapshots get a -<family> suffix)
 just bench-matrix --input-family sparse --counts 1024 16384 262144 4194304
@@ -199,7 +199,7 @@ Snapshots are stored in `results/<local-date>-<short_rev>/`. Writers create `<na
 
 The matrix run also writes `run-plan.json` for progress notifications. Raw files include:
 - `manifest.json`: Run-level provenance including git revision and dirty state, hardware, the verified `build_stamp` and build commands from `just --dry-run build-cuda`, CUDA toolkit, driver, transfer policies (`transfer_policies`, `["pageable"]` by default), the measured `paths` and `trial_design`, GPU state before and after the warm-up and after the run, the case order and its seed, trial orders, the statistics method and claim rule, input hashes, the affinity mask, readiness facts, the memory threshold, power plan and HAGS state, and `evidence` with its `non_evidence_reasons`.
-- `summary.csv`: Per-case `boundary`, `transfer_policy`, `path_label`, and `baseline`, pooled median and IQR, trial-median range, `spread_ratio` and `spread_p90_p10`, `speedup_vs_c` with its range, bootstrap CI and verdict, and the `stable`, `unstable_rev2`, `boundary_inversion`, `direction_supported`, `magnitude_supported`, and `claim_supported_rev2` flags.
+- `summary.csv`: Per-case `boundary`, `transfer_policy`, `path_label`, and `baseline`, pooled median and IQR, `k1_median_ms` and `kernel_median_ms`, trial-median range, the diagnostic `spread_ratio`, `speedup_vs_c` with its range, paired geometric-mean bootstrap CI and verdict, and the `boundary_inversion` and `direction_supported` flags.
 - `case_*.json`: Per-trial raw samples (`trial_runs[].samples_ms`, `k1_ms`, `k2_ms`, `k3_ms`, for host-origin `h2d_ms` and `d2h_ms`, for GPU-origin `d2h_ms`, and for CPU GPU-origin `cpu_ms`) with each trial's path order and invocation identifiers, the case's `execution_index`, pooled samples, statistics, `stage_medians_ms`, configuration, and correctness validation results.
 - `msvc_vectorization_report.txt`: MSVC `/Qvec-report:2` diagnostics from recompiling the comparator sources with the exact benchmarked host flags; the command is at the top of the file. Linux runs write `gcc_vectorization_report*.txt` from `-fopt-info-vec` instead.
 
