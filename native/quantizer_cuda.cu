@@ -537,6 +537,16 @@ struct sq_cuda_k1_workspace {
   uint64_t padded_count;
 };
 
+/* Read-only loads through the non-coherent cache: the scale and status are
+   written by earlier kernels and are constant while the reduction runs. */
+template <typename T> static __host__ __device__ T sq_read_only(const T *p) {
+#ifdef __CUDA_ARCH__
+  return __ldg(p);
+#else
+  return *p;
+#endif
+}
+
 struct ScaledSqIterator {
   using iterator_category = std::random_access_iterator_tag;
   using value_type = float;
@@ -550,10 +560,10 @@ struct ScaledSqIterator {
   ptrdiff_t offset;
 
   __host__ __device__ float operator[](ptrdiff_t i) const {
-    if (*device_status != SQ_OK) {
+    if (sq_read_only(device_status) != SQ_OK) {
       return 0.0f;
     }
-    const float max_abs = *device_scale;
+    const float max_abs = sq_read_only(device_scale);
     if (max_abs == 0.0f) {
       return 0.0f;
     }
