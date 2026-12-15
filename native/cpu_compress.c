@@ -113,12 +113,14 @@ static sq_status cpu_encode_payload(uint8_t bits, const float *values,
                                 threads);
 }
 
-sq_status sq_cpu_compress_timed(
-    sq_backend backend, uint8_t bit_width, const float *values, size_t count,
-    uint64_t seed, uint64_t tensor_id, uint64_t invocation_id,
-    int prescribed_scale_seen, float prescribed_scale,
-    const uint32_t *prescribed_words, int threads,
-    sq_cpu_compress_workspace *workspace, uint8_t *record, double *k1_ms_out) {
+sq_status
+sq_cpu_compress_timed(sq_backend backend, uint8_t bit_width,
+                      const float *values, size_t count, uint64_t seed,
+                      uint64_t tensor_id, uint64_t invocation_id,
+                      int prescribed_scale_seen, float prescribed_scale,
+                      const uint32_t *prescribed_words, int threads,
+                      sq_cpu_compress_workspace *workspace, uint8_t *record,
+                      const bench_clock_frequency *clock, double *k1_ms_out) {
   uint32_t *generated_words;
   float *scale_partials;
   float scale;
@@ -134,11 +136,9 @@ sq_status sq_cpu_compress_timed(
   if (prescribed_scale_seen) {
     scale = prescribed_scale;
   } else if (k1_ms_out != NULL) {
-    bench_clock_frequency clock_frequency;
     double k1_start_ms = 0.0, k1_stop_ms = 0.0;
 
-    if (!bench_clock_init(&clock_frequency) ||
-        !bench_clock_now_ms(&clock_frequency, &k1_start_ms)) {
+    if (clock == NULL || !bench_clock_now_ms(clock, &k1_start_ms)) {
       return SQ_ERR_CLOCK;
     }
     status =
@@ -147,7 +147,7 @@ sq_status sq_cpu_compress_timed(
     if (status != SQ_OK) {
       return status;
     }
-    if (!bench_clock_now_ms(&clock_frequency, &k1_stop_ms)) {
+    if (!bench_clock_now_ms(clock, &k1_stop_ms)) {
       return SQ_ERR_CLOCK;
     }
     *k1_ms_out = k1_stop_ms - k1_start_ms;
@@ -186,5 +186,5 @@ sq_status sq_cpu_compress(sq_backend backend, uint8_t bit_width,
   return sq_cpu_compress_timed(backend, bit_width, values, count, seed,
                                tensor_id, invocation_id, prescribed_scale_seen,
                                prescribed_scale, prescribed_words, threads,
-                               workspace, record, NULL);
+                               workspace, record, NULL, NULL);
 }
