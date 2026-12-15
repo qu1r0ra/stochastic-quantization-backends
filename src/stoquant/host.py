@@ -221,6 +221,27 @@ def query_power_plan() -> str:
     return output
 
 
+def query_ac_power() -> str:
+    """Windows line status: online, offline (on battery), or unknown."""
+    if os.name != "nt":
+        return "unknown"
+
+    class PowerStatus(ctypes.Structure):
+        _fields_ = [
+            ("ac_line_status", ctypes.c_ubyte),
+            ("battery_flag", ctypes.c_ubyte),
+            ("battery_life_percent", ctypes.c_ubyte),
+            ("system_status_flag", ctypes.c_ubyte),
+            ("battery_life_time", ctypes.c_ulong),
+            ("battery_full_life_time", ctypes.c_ulong),
+        ]
+
+    status = PowerStatus()
+    if not ctypes.windll.kernel32.GetSystemPowerStatus(ctypes.byref(status)):  # type: ignore[attr-defined]
+        raise RuntimeError("GetSystemPowerStatus failed")
+    return {0: "offline", 1: "online"}.get(status.ac_line_status, "unknown")
+
+
 def query_hags() -> str:
     """Hardware-accelerated GPU scheduling: HwSchMode 2 is on, 1 is off, unset is the default."""
     if os.name != "nt":
@@ -304,6 +325,7 @@ def probe_readiness_facts(
         "gpu_clock_event_reasons": gpu_state.get("clocks_event_reasons.active"),
         "power_plan": probe("query_power_plan", query_power_plan, "unavailable"),
         "hags_hwschmode": probe("query_hags", query_hags, "unavailable"),
+        "ac_power": probe("query_ac_power", query_ac_power, "unknown"),
     }
     load_ctx = probe_linux_load_context()
     if load_ctx is not None:
@@ -349,6 +371,8 @@ def check_readiness(facts: dict[str, Any]) -> list[str]:
             f"available physical memory {memory['available_bytes'] / 1024**3:.2f} GiB "
             f"is below {MIN_AVAILABLE_PHYSICAL_BYTES / 1024**3:.0f} GiB minimum"
         )
+    if facts.get("ac_power") == "offline":
+        failures.append("running on battery; connect AC power")
     if facts["stoquant_pids"]:
         pids = ", ".join(str(pid) for pid in facts["stoquant_pids"])
         failures.append(f"stoquant already running (pid {pids})")

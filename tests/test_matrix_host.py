@@ -42,6 +42,7 @@ def test_readiness_does_not_restrict_uptime():
         ({"stoquant_pids": [4242]}, "stoquant already running (pid 4242)"),
         ({"gpu_clock_event_reasons": "0x0000000000000024"}, "SwPowerCap, SwThermalSlowdown"),
         ({"gpu_clock_event_reasons": None}, "clock-event reasons unavailable"),
+        ({"ac_power": "offline"}, "running on battery"),
     ],
 )
 def test_readiness_names_each_failure(change, reason):
@@ -320,3 +321,10 @@ def test_distinct_bit_widths_reach_matrix_setup_in_either_order(tmp_path, monkey
         run_benchmark_matrix(
             root=ROOT, output_dir=tmp_path / "out", bit_widths=bit_widths, backends=["cpu"]
         )
+
+
+def test_readiness_records_ac_power_and_accepts_unknown(monkeypatch):
+    monkeypatch.setattr(host, "query_ac_power", lambda: "online")
+    assert host.probe_readiness_facts(ROOT)["ac_power"] == "online"
+    assert check_readiness({**READY_FACTS, "ac_power": "unknown"}) == []
+    assert check_readiness({**READY_FACTS, "ac_power": "online"}) == []

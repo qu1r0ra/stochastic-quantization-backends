@@ -60,4 +60,6 @@ build/
 __pycache__/
 *.py[cod]
 results/pilots/
+results/runs/
+.worktrees/
 .env

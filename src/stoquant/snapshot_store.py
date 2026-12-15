@@ -158,7 +158,7 @@ def progress(snapshot: Path | None, root: Path) -> SnapshotProgress | None:
 
 
 def discover(root: Path) -> set[Path]:
-    """Return completed and in-progress snapshots, including pilot runs."""
+    """Return completed and in-progress snapshots, including pilot and local runs."""
     results = root / "results"
     if not results.is_dir():
         return set()
@@ -166,7 +166,7 @@ def discover(root: Path) -> set[Path]:
     for path in results.iterdir():
         if not path.is_dir():
             continue
-        if path.name == "pilots":
+        if path.name in {"pilots", "runs"}:
             found.update(child for child in path.iterdir() if child.is_dir())
         else:
             found.add(path)

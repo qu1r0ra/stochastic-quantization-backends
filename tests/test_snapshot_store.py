@@ -6,6 +6,7 @@ import pytest
 from stoquant.snapshot_store import (
     create_snapshot,
     derived_directory,
+    discover,
     progress,
     snapshot_path,
 )
@@ -80,3 +81,10 @@ def test_progress_does_not_infer_a_plan_from_the_manifest(tmp_path):
     assert state.completed_cases == 1
     assert state.total_cases is None
     assert state.input_family is None
+
+
+def test_discover_lists_children_of_pilots_and_runs(tmp_path):
+    for name in ("2026-01-01-abc", "pilots/p1", "runs/r1", "runs/r2.partial"):
+        (tmp_path / "results" / name).mkdir(parents=True)
+    found = {path.relative_to(tmp_path / "results").as_posix() for path in discover(tmp_path)}
+    assert found == {"2026-01-01-abc", "pilots/p1", "runs/r1", "runs/r2.partial"}

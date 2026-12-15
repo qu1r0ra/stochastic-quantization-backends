@@ -454,10 +454,73 @@ def _analyze_c3(
     }
 
 
+PREREGISTERED_TRIALS = 22
+PREREGISTERED_REPS = 30
+
+
+def _validate_run(
+    label: str,
+    manifest: dict[str, Any],
+    cases: list[dict[str, Any]],
+) -> None:
+    """Refuse a snapshot that is not a complete, clean, pre-registered evidence run."""
+    conditions = manifest.get("run_conditions")
+    if not isinstance(conditions, dict) or conditions.get("evidence") is not True:
+        raise ValueError(f"{label}: not an evidence run")
+    if manifest.get("all_cases_passed") is not True:
+        raise ValueError(f"{label}: a case failed")
+    parameters = manifest.get("matrix_parameters", {})
+    if (
+        parameters.get("trials") != PREREGISTERED_TRIALS
+        or parameters.get("reps") != PREREGISTERED_REPS
+    ):
+        raise ValueError(
+            f"{label}: trials and reps differ from the pre-registered "
+            f"{PREREGISTERED_TRIALS} x {PREREGISTERED_REPS}"
+        )
+    paths = parameters.get("paths") or []
+    present = {(_input_key(c), int(c["count"]), int(c["bits"]), _path_label(c)) for c in cases}
+    missing = [
+        f"{cell[0]}/{cell[1]}/{cell[2]}b/{path}"
+        for cell in _cell_keys(cases)
+        for path in paths
+        if (*cell, path) not in present
+    ]
+    if missing:
+        raise ValueError(f"{label}: missing cases: {', '.join(missing[:5])}")
+    for case in cases:
+        trial_medians = (case.get("statistics") or {}).get("trial_medians_ms")
+        if not isinstance(trial_medians, list) or len(trial_medians) != PREREGISTERED_TRIALS:
+            raise ValueError(f"{label}: {case.get('case_id')} lacks {PREREGISTERED_TRIALS} trials")
+
+
+def _validate_pair(manifest1: dict[str, Any], manifest2: dict[str, Any]) -> None:
+    """Refuse two runs that do not share revision, parameters, machine, toolchain, and masks."""
+    git1 = manifest1.get("git_provenance", {})
+    git2 = manifest2.get("git_provenance", {})
+    if git1.get("code_revision") != git2.get("code_revision"):
+        raise ValueError("code_revision differs between runs")
+    parameters1 = manifest1.get("matrix_parameters")
+    if parameters1 != manifest2.get("matrix_parameters"):
+        raise ValueError("matrix_parameters differ between runs")
+    for key in ("hardware", "toolkit_and_driver"):
+        if manifest1.get(key) != manifest2.get(key):
+            raise ValueError(f"{key} differs between runs")
+    stamp1 = manifest1.get("build_stamp") or {}
+    stamp2 = manifest2.get("build_stamp") or {}
+    if any(stamp1.get(key) != stamp2.get(key) for key in ("revision", "binary_sha256")):
+        raise ValueError("build_stamp differs between runs")
+    affinity1 = (manifest1.get("run_conditions") or {}).get("affinity") or {}
+    affinity2 = (manifest2.get("run_conditions") or {}).get("affinity") or {}
+    if any(affinity1.get(key) != affinity2.get(key) for key in ("mask", "avx2_mask")):
+        raise ValueError("affinity masks differ between runs")
+
+
 def analyze_snapshots(run1_dir: Path, run2_dir: Path | None = None) -> dict[str, Any]:
     """Run pre-registered C1, C2, and C3 analysis over one or two snapshots."""
     manifest1, raw_cases1 = read_snapshot(run1_dir)
     cases1 = [cast(dict[str, Any], c) for c in raw_cases1]
+    _validate_run("run 1", cast(dict[str, Any], manifest1), cases1)
     family = str(
         manifest1.get("matrix_parameters", {}).get("input_family")
         or (cases1[0].get("input_family", "dense") if cases1 else "dense")
@@ -477,6 +540,12 @@ def analyze_snapshots(run1_dir: Path, run2_dir: Path | None = None) -> dict[str,
         )
         if family2 != family:
             raise ValueError(f"input family mismatch between runs: {family} vs {family2}")
+        _validate_run("run 2", manifest2, cases2)
+        _validate_pair(cast(dict[str, Any], manifest1), manifest2)
+        keys1 = {(_input_key(c), int(c["count"]), int(c["bits"]), _path_label(c)) for c in cases1}
+        keys2 = {(_input_key(c), int(c["count"]), int(c["bits"]), _path_label(c)) for c in cases2}
+        if keys1 != keys2:
+            raise ValueError("cases differ between runs")
         run2 = _index_run(cases2)
 
     return {
