@@ -541,3 +541,32 @@ def test_record_digest_must_match_across_trials_and_deterministic_paths():
     across_paths = [_digest_case(["a" * 64] * 2), _digest_case(["b" * 64] * 2)]
     with pytest.raises(RuntimeError, match="differs across deterministic paths"):
         compute_case_group_statistics(across_paths, paths)
+
+
+def test_unordered_path_digest_may_vary_across_trials():
+    from stoquant.sweep import compute_case_group_statistics
+
+    paths = [COMPARATOR, AVX2_UNORDERED]
+    varying = _digest_case(["a" * 64, "b" * 64])
+    stable = _digest_case(["a" * 64, "a" * 64])
+    compute_case_group_statistics([_digest_case(["c" * 64] * 2), varying], paths)
+    assert varying["record_sha256_varies_across_trials"] is True
+    assert varying["trial_record_sha256"] == ["a" * 64, "b" * 64]
+    compute_case_group_statistics([_digest_case(["c" * 64] * 2), stable], paths)
+    assert stable["record_sha256_varies_across_trials"] is False
+
+
+def test_unordered_comparison_covers_every_trial():
+    from stoquant.sweep import compute_case_group_statistics
+
+    fixed = _digest_case(["a" * 64] * 2)
+    unordered = _digest_case(["a" * 64, "b" * 64])
+    for case, scales in ((fixed, ["00000010", "00000010"]), (unordered, ["00000010", "00000013"])):
+        for run, scale in zip(case["trial_runs"], scales, strict=True):
+            run["scale_bits_hex"] = scale
+    compute_case_group_statistics([fixed, unordered], [AVX2_COMPARATOR, AVX2_UNORDERED])
+    assert unordered["unordered_digest_comparison"] == {
+        "bytes_match": False,
+        "scale_match": False,
+        "scale_ulp_diff": 3,
+    }

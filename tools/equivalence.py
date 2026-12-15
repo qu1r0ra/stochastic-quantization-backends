@@ -233,10 +233,19 @@ def fingerprint_live_dir(root: Path) -> dict[str, Any]:
     return out
 
 
+LOCAL_RESULTS = ("pilots", "runs")
+
+
 def hash_tree(root: Path) -> dict[str, str]:
     return {
         p.relative_to(root).as_posix(): sha256(p) for p in sorted(root.rglob("*")) if p.is_file()
     }
+
+
+def hash_results() -> dict[str, str]:
+    """Hash results/ without the git-ignored local run folders."""
+    root = REPO / "results"
+    return {key: value for key, value in hash_tree(root).items() if not key.startswith("runs/")}
 
 
 def scrub_paths(text: str, *roots: Path) -> str:
@@ -354,7 +363,7 @@ def frozen_snapshots(work: Path) -> dict[str, Any]:
     """Content hashes of every frozen snapshot and of what each renderer makes from it."""
     results = REPO / "results"
     snapshots = (
-        sorted(p for p in results.iterdir() if p.is_dir() and p.name != "pilots")
+        sorted(p for p in results.iterdir() if p.is_dir() and p.name not in LOCAL_RESULTS)
         if results.is_dir()
         else []
     )
@@ -400,7 +409,7 @@ def results_state() -> tuple[str, dict[str, str]]:
         ["git", "status", "--porcelain", "--", "results"],
         cwd=REPO, capture_output=True, text=True, check=True,
     ).stdout  # fmt: skip
-    return status, hash_tree(REPO / "results")
+    return status, hash_results()
 
 
 def build_fingerprint(work: Path) -> dict[str, Any]:

@@ -645,9 +645,30 @@ def run_trials(
             case["trial_runs"].append(run)
 
 
+def compare_unordered_trials(
+    fixed_case: dict[str, Any], unord_case: dict[str, Any]
+) -> dict[str, Any]:
+    """Compare every trial of an unordered case against its fixed twin; worst case wins."""
+    digests = unord_case.get("trial_record_sha256") or [unord_case.get("record_sha256")]
+    scales = unord_case.get("trial_scale_bits_hex") or [unord_case.get("scale_bits_hex")]
+    results = [
+        compare_unordered_digest(
+            fixed_case.get("record_sha256"), fixed_case.get("scale_bits_hex"), digest, scale
+        )
+        for digest, scale in zip(digests, scales, strict=True)
+    ]
+    if any(result["bytes_match"] is None for result in results):
+        return {"bytes_match": None, "scale_match": None, "scale_ulp_diff": None}
+    return {
+        "bytes_match": all(result["bytes_match"] for result in results),
+        "scale_match": all(result["scale_match"] for result in results),
+        "scale_ulp_diff": max(result["scale_ulp_diff"] for result in results),
+    }
+
+
 def compute_case_group_statistics(cases: list[dict[str, Any]], paths: Sequence[BenchPath]) -> None:
     """Pooled statistics per passing case, then comparisons across the group."""
-    for case in cases:
+    for path, case in zip(paths, cases, strict=True):
         if case["correctness"]["status"] != "passed":
             case["trial_runs"] = []
             continue
@@ -668,7 +689,13 @@ def compute_case_group_statistics(cases: list[dict[str, Any]], paths: Sequence[B
         case["repetition_invocation_ids"] = first["repetition_invocation_ids"]
         case["warmup_invocation_ids"] = first["warmup_invocation_ids"]
         if "record_sha256" in first:
-            if any(run.get("record_sha256") != first["record_sha256"] for run in runs):
+            varies = any(run.get("record_sha256") != first["record_sha256"] for run in runs)
+            if path.is_unordered:
+                # Arrival-order reductions may change the scale between trials; keep the
+                # evidence instead of aborting the run.
+                case["trial_record_sha256"] = [run.get("record_sha256") for run in runs]
+                case["record_sha256_varies_across_trials"] = varies
+            elif varies:
                 raise RuntimeError(f"{case['case_id']}: record_sha256 differs between trials")
             case["record_sha256"] = first["record_sha256"]
         if "scale_bits_hex" in first:
@@ -706,11 +733,8 @@ def compute_case_group_statistics(cases: list[dict[str, Any]], paths: Sequence[B
             and fixed_case["correctness"]["status"] == "passed"
             and unord_case["correctness"]["status"] == "passed"
         ):
-            unord_case["unordered_digest_comparison"] = compare_unordered_digest(
-                fixed_case.get("record_sha256"),
-                fixed_case.get("scale_bits_hex"),
-                unord_case.get("record_sha256"),
-                unord_case.get("scale_bits_hex"),
+            unord_case["unordered_digest_comparison"] = compare_unordered_trials(
+                fixed_case, unord_case
             )
 
     # Comparisons and flags, only between cases that all passed.
