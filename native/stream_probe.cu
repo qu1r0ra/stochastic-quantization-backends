@@ -122,13 +122,20 @@ static int probe(int argc, char **argv) {
 
   if (device_only) {
     char name[sizeof prop.name];
+    char pci_bus_id[32] = "";
+    char safe_pci_bus_id[32] = "";
     json_safe_name(prop.name, name, sizeof name);
+    if (cudaDeviceGetPCIBusId(pci_bus_id, (int)sizeof pci_bus_id, device) ==
+        cudaSuccess) {
+      json_safe_name(pci_bus_id, safe_pci_bus_id, sizeof safe_pci_bus_id);
+    }
     printf("{\"name\":\"%s\",\"compute_capability\":\"%d.%d\","
+           "\"pci_bus_id\":\"%s\","
            "\"memory_clock_khz\":%d,\"bus_width_bits\":%d,\"l2_bytes\":%d,"
            "\"multiprocessors\":%d,\"cuda_runtime_version\":%d,"
            "\"cuda_driver_version\":%d}\n",
-           name, major, minor, clock_khz, bus_bits, l2_bytes, sms,
-           runtime_version, driver_version);
+           name, major, minor, safe_pci_bus_id, clock_khz, bus_bits, l2_bytes,
+           sms, runtime_version, driver_version);
     return 0;
   }
 

@@ -12,7 +12,6 @@ from stoquant.design import (
     AVX2_COMPARATOR,
     COMPARATOR,
     CUDA_RESIDENT,
-    CUDA_RESIDENT_GRAPH,
     PINNED_PAIRS,
     PUBLICATION_LABELS,
     PUBLICATION_PATHS,
@@ -25,7 +24,6 @@ from stoquant.report import (
     STAGES,
     find_crossovers,
     has_speedup_data,
-    plot_graph_vs_resident,
     power_label,
     speedup_interval,
     stage_medians,
@@ -34,14 +32,19 @@ from stoquant.schema import read_snapshot
 from stoquant.snapshot_store import derived_directory
 from stoquant.stats import direction_supported, magnitude_supported
 
-PUBLICATION_FIGURES = {**FIGURES, "bandwidth": "appendix_bandwidth.png"}
+PUBLICATION_FIGURES = {
+    "f1": FIGURES["f1"],
+    "f2": FIGURES["f2"],
+    "f3": FIGURES["f3"],
+    "bandwidth": "appendix_bandwidth.png",
+}
 PATH_LABELS = dict(zip((path.label for path in PUBLICATION_PATHS), PUBLICATION_LABELS, strict=True))
 
 
 def _path_colors(plt) -> dict[str, Any]:
-    # The stubs type tab10 as a plain Colormap; it is a ListedColormap.
-    colors: list[Any] = plt.cm.tab10.colors  # pyright: ignore[reportAttributeAccessIssue]
-    return dict(zip(PATH_LABELS, colors, strict=True))
+    # The stubs type tab20 as a plain Colormap; it is a ListedColormap with 20 colors.
+    colors: list[Any] = plt.cm.tab20.colors  # pyright: ignore[reportAttributeAccessIssue]
+    return dict(zip(PATH_LABELS, colors, strict=False))
 
 
 TRANSFER_PAIRS = tuple((pageable.label, pinned.label) for pageable, pinned in PINNED_PAIRS)
@@ -187,11 +190,7 @@ def plot_publication_speedup(cases: list[dict[str, Any]], out: Path) -> None:
 
 def plot_publication_stages(cases: list[dict[str, Any]], out: Path) -> None:
     plt = pyplot()
-    paths = [
-        path.label
-        for path in PUBLICATION_PATHS
-        if path.backend == "cuda" and path != CUDA_RESIDENT_GRAPH
-    ]
+    paths = [path.label for path in PUBLICATION_PATHS if path.backend == "cuda"]
     fig, axes = plt.subplots(1, 2, figsize=(16, 6), sharey=True)
     for ax, bits in zip(axes, (4, 8), strict=True):
         selected = [
@@ -434,7 +433,7 @@ def _report_lines(cases: list[dict[str, Any]], manifest: dict[str, Any]) -> list
             in (
                 candidate.label
                 for candidate in PUBLICATION_PATHS
-                if candidate.backend == "cuda" and candidate != CUDA_RESIDENT_GRAPH
+                if candidate.backend == "cuda" and not candidate.is_unordered
             )
         ]
         for bits in (4, 8):
@@ -482,17 +481,6 @@ def render_publication_report(
     plot_publication_time(usable, out / FIGURES["f1"], second)
     plot_publication_speedup(usable, out / FIGURES["f2"])
     plot_publication_stages(usable, out / FIGURES["f3"])
-    legacy = {
-        (case["count"], case["bits"], case["timing_boundary"]): case
-        for case in usable
-        if _path(case) == BenchPath("cuda", case["timing_boundary"], "pageable").label
-    }
-    plot_graph_vs_resident(
-        legacy,
-        sorted({case["count"] for case in usable}),
-        [4, 8],
-        out / FIGURES["f4"],
-    )
     bandwidth = plot_bandwidth(manifest, usable, k1_ab, out / PUBLICATION_FIGURES["bandwidth"])
     (out / REPORT).write_text(
         "\n".join(_report_lines(usable, manifest)), encoding="utf-8", newline="\n"

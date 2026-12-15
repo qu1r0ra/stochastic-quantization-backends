@@ -14,6 +14,11 @@ import sys
 COMMANDS = {
     "figures": ("stoquant.report", "Render snapshot figures and the report"),
     "bench-matrix": ("stoquant.cli", "Run the benchmark matrix"),
+    "identity-digests": (
+        "stoquant.identity_digests",
+        "Verify cross-backend and CUDA-geometry SHA-256 digests",
+    ),
+    "pilot": ("stoquant.pilot", "Run the AVX2 thread-placement pilot"),
     "unbiasedness": ("stoquant.unbiasedness", "Run the Layer 3 expectation suite"),
     "vec-report": ("stoquant.vectorization", "Check AVX2 hot-loop vectorization"),
 }

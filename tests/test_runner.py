@@ -433,7 +433,7 @@ def test_avx2_explicit_thread_count_must_match_request():
 
 
 def test_bad_calibration_probe_fails_only_its_case():
-    paths = build_paths(["cpu", "cpu-avx2"])
+    paths = build_paths(["cpu", "cpu-avx2"], include_unordered=False)
     fake = FakeBenchProcess(
         [
             process_result(

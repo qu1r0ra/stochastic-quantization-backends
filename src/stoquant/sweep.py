@@ -19,8 +19,12 @@ from typing import Any, NamedTuple, cast
 
 import numpy as np
 
-from stoquant.correctness import verify_correctness
+from stoquant.correctness import compare_unordered_digest, verify_correctness
 from stoquant.design import (
+    AVX2_COMPARATOR,
+    AVX2_UNORDERED,
+    CUDA_RESIDENT,
+    CUDA_RESIDENT_UNORDERED,
     PUBLICATION_PATHS,
     BenchPath,
     case_order,
@@ -68,6 +72,7 @@ from stoquant.stats import (
     BOOTSTRAP_RESAMPLES,
     BOOTSTRAP_RULE,
     BOOTSTRAP_SEED,
+    C2_VERDICT_RULE,
     CLAIM_RULE_REV2,
     DIRECTION_RULE,
     MAGNITUDE_RULE,
@@ -80,6 +85,7 @@ from stoquant.stats import (
     compare_case_group,
     compute_case_statistics,
     compute_stage_medians,
+    compute_trial_stage_medians,
 )
 from stoquant.vectorization import (
     generate_gcc_vectorization_report,
@@ -117,6 +123,8 @@ class SweepSettings:
     model_limit: int | None
     k1: str
     monitoring: MonitoringMetadata | None
+    threads: int | None = None
+    pci_bus_id: str | None = None
 
     @property
     def cuda(self) -> bool:
@@ -124,7 +132,7 @@ class SweepSettings:
 
     @property
     def has_avx2(self) -> bool:
-        return any(path.backend == "cpu-avx2" for path in self.paths)
+        return any(path.is_avx2 for path in self.paths)
 
     @property
     def dense(self) -> bool:
@@ -276,7 +284,15 @@ class Sweep:
             )
             case_results.extend(cases)
 
-        gpu_state_end = query_gpu_state() if settings.cuda else None
+        gpu_state_end = (
+            (
+                query_gpu_state(pci_bus_id=settings.pci_bus_id)
+                if settings.pci_bus_id
+                else query_gpu_state()
+            )
+            if settings.cuda
+            else None
+        )
         path_rank = {path.label: i for i, path in enumerate(settings.paths)}
         input_rank = {key: i for i, key in enumerate(inputs.clean_meta)}
         summary_rows.sort(
@@ -331,11 +347,6 @@ def set_up_run(
 ) -> RunSetup:
     """Binary, provenance and starting GPU state, then the snapshot and scratch folders."""
     verified = find_binary(root, require_cuda=settings.cuda, git_prov=git_prov)
-    toolchain_prov = collect_hardware_and_toolchain(root)
-    build_commands = collect_build_commands(verified.stamp)
-    build_prov = build_commands.as_record()
-    host_tokens = build_commands.host_tokens or []
-    avx2_tokens = build_commands.avx2_tokens or []
     device_probe = (
         query_device_attributes(root, git_prov=git_prov)
         if settings.requires_publication_device_attributes
@@ -343,7 +354,19 @@ def set_up_run(
     )
     device_attributes = device_probe.attributes if device_probe is not None else None
     probe_build_stamp = device_probe.stamp if device_probe is not None else None
-    gpu_state_start = query_gpu_state() if settings.cuda else None
+    pci_bus_id = settings.pci_bus_id or (
+        device_attributes.get("pci_bus_id") if isinstance(device_attributes, dict) else None
+    )
+    toolchain_prov = collect_hardware_and_toolchain(root, pci_bus_id=pci_bus_id)
+    build_commands = collect_build_commands(verified.stamp)
+    build_prov = build_commands.as_record()
+    host_tokens = build_commands.host_tokens or []
+    avx2_tokens = build_commands.avx2_tokens or []
+    gpu_state_start = (
+        (query_gpu_state(pci_bus_id=pci_bus_id) if pci_bus_id else query_gpu_state())
+        if settings.cuda
+        else None
+    )
 
     temp_dir = target_dir / "_temp"
     temp_dir.mkdir()
@@ -427,7 +450,11 @@ def order_and_warm_up(setup: RunSetup, inputs: SweepInputs, settings: SweepSetti
             settings.bench_process,
             count=inputs.counts[largest_input],
         )
-        gpu_state_after_warmup = query_gpu_state()
+        gpu_state_after_warmup = (
+            query_gpu_state(pci_bus_id=settings.pci_bus_id)
+            if settings.pci_bus_id
+            else query_gpu_state()
+        )
     return SweepOrder(orders, order_labels, ordered_cases, gpu_warmup, gpu_state_after_warmup)
 
 
@@ -460,7 +487,7 @@ def build_case_stubs(
                 "timing_boundary": path.boundary,
                 "transfer_policy": path.policy,
                 "path_label": path.label,
-                "configuration": {"k1": k1 if path.backend == "cuda" else None},
+                "configuration": {"k1": path.effective_k1(k1) if path.backend == "cuda" else None},
                 "seed": settings.compression_seed,
                 "tensor_id": 0,
                 "invocation_id": 0,
@@ -517,7 +544,11 @@ def warm_up_case(
             for case in cases:
                 fail_case_execution(case, "gpu-warmup", str(exc))
             return
-        case_warmup["gpu_state_after"] = query_gpu_state()
+        case_warmup["gpu_state_after"] = (
+            query_gpu_state(pci_bus_id=settings.pci_bus_id)
+            if settings.pci_bus_id
+            else query_gpu_state()
+        )
         for case in cases:
             case["case_warmup"] = case_warmup
 
@@ -533,11 +564,11 @@ def warm_up_case(
                 count=case["count"],
                 bits=bits,
                 backend=path.backend,
-                extra_args=path.extra_args,
+                extra_args=path.build_extra_args(threads=getattr(settings, "threads", None)),
                 seed=settings.compression_seed,
                 warmups=warmups,
                 reps=reps,
-                k1=settings.k1,
+                k1=path.effective_k1(settings.k1),
                 process=settings.bench_process,
             )
             if payload is None:
@@ -582,11 +613,11 @@ def run_trials(
                 count=case["count"],
                 bits=bits,
                 backend=path.backend,
-                extra_args=path.extra_args,
+                extra_args=path.build_extra_args(threads=getattr(settings, "threads", None)),
                 seed=settings.compression_seed,
                 warmups=case["warmup"],
                 reps=settings.reps,
-                k1=k1,
+                k1=path.effective_k1(k1),
                 process=settings.bench_process,
             )
             if payload is None:
@@ -604,11 +635,15 @@ def run_trials(
                 ),
                 "samples_ms": payload.samples_ms,
             }
+            if payload.record_sha256 is not None:
+                run["record_sha256"] = payload.record_sha256
+            if payload.scale_bits_hex is not None:
+                run["scale_bits_hex"] = payload.scale_bits_hex
             if "threads" in configuration:
                 run["threads"] = configuration["threads"]
             if payload.capture_and_instantiate_ms is not None:
                 run["capture_and_instantiate_ms"] = payload.capture_and_instantiate_ms
-            for key in STAGE_KEYS:
+            for key in (*STAGE_KEYS, "kernel_ms"):
                 if key in native_payload:
                     run[key] = native_payload[key]
             case["trial_runs"].append(run)
@@ -636,9 +671,37 @@ def compute_case_group_statistics(cases: list[dict[str, Any]], paths: Sequence[B
             case["threads"] = first["threads"]
         case["repetition_invocation_ids"] = first["repetition_invocation_ids"]
         case["warmup_invocation_ids"] = first["warmup_invocation_ids"]
+        if "record_sha256" in first:
+            case["record_sha256"] = first["record_sha256"]
+        if "scale_bits_hex" in first:
+            case["scale_bits_hex"] = first["scale_bits_hex"]
+            case["trial_scale_bits_hex"] = [run.get("scale_bits_hex") for run in runs]
         case["samples_ms"] = [s for run in runs for s in run["samples_ms"]]
-        case["statistics"] = compute_case_statistics([run["samples_ms"] for run in runs])
+        stats = compute_case_statistics([run["samples_ms"] for run in runs])
+        stats.update(compute_trial_stage_medians(runs))
+        case["statistics"] = stats
         case["stage_medians_ms"] = compute_stage_medians(runs)
+
+    # Record unordered vs fixed-order digest/scale comparison without writing .msq files.
+    by_label = {path.label: case for path, case in zip(paths, cases, strict=True)}
+    for fixed_path, unord_path in (
+        (AVX2_COMPARATOR, AVX2_UNORDERED),
+        (CUDA_RESIDENT, CUDA_RESIDENT_UNORDERED),
+    ):
+        fixed_case = by_label.get(fixed_path.label)
+        unord_case = by_label.get(unord_path.label)
+        if (
+            fixed_case is not None
+            and unord_case is not None
+            and fixed_case["correctness"]["status"] == "passed"
+            and unord_case["correctness"]["status"] == "passed"
+        ):
+            unord_case["unordered_digest_comparison"] = compare_unordered_digest(
+                fixed_case.get("record_sha256"),
+                fixed_case.get("scale_bits_hex"),
+                unord_case.get("record_sha256"),
+                unord_case.get("scale_bits_hex"),
+            )
 
     # Comparisons and flags, only between cases that all passed.
     compare_case_group(cases, paths)
@@ -699,6 +762,8 @@ def write_case_outputs(
             for source, destination, precision in (
                 ("median_ms", "median_ms", 6),
                 ("iqr_ms", "iqr_ms", 6),
+                ("k1_median_ms", "k1_median_ms", 6),
+                ("kernel_median_ms", "kernel_median_ms", 6),
                 ("trial_median_min_ms", "trial_median_min_ms", 6),
                 ("trial_median_max_ms", "trial_median_max_ms", 6),
                 ("spread_ratio", "spread_ratio", 4),
@@ -863,6 +928,7 @@ def write_manifest(
             "stability_threshold": STABILITY_THRESHOLD,
             "claim_rules": {
                 "verdict": VERDICT_RULE,
+                "c2_verdict": C2_VERDICT_RULE,
                 "direction_supported": DIRECTION_RULE,
                 "magnitude_supported": MAGNITUDE_RULE,
                 "claim_supported_rev2": CLAIM_RULE_REV2,

@@ -12,8 +12,10 @@ from stoquant.design import (
     DEFAULT_BITS,
     DEFAULT_CASE_ORDER_SEED,
     DEFAULT_COUNTS,
+    DEFAULT_K1,
     DEFAULT_TRIALS,
     K1_VARIANTS,
+    MAX_CPU_THREADS,
     TRANSFER_POLICIES,
     build_paths,
     trial_orders,
@@ -26,7 +28,7 @@ from stoquant.host import (
 )
 from stoquant.inputs import DEFAULT_INPUT_SEED, INPUT_FAMILIES, select_model_tensors
 from stoquant.monitoring import parse_monitoring_config
-from stoquant.provenance import collect_git_provenance
+from stoquant.provenance import collect_git_provenance, query_device_attributes
 from stoquant.runner import (
     DEFAULT_CASE_WARMUP_SECONDS,
     DEFAULT_COMPRESSION_SEED,
@@ -73,15 +75,20 @@ def run_benchmark_matrix(
     input_family: str = "dense",
     model_tensors: str | None = None,
     model_limit: int | None = None,
-    k1: str = "reference",
+    k1: str = DEFAULT_K1,
+    threads: int | None = None,
+    affinity_mask: str | int | None = None,
+    include_unordered: bool = True,
 ) -> Path:
     monitoring = parse_monitoring_config(root).manifest_metadata()
     if len(set(counts)) != len(counts):
         raise ValueError("--counts values must be unique")
     if len(set(bit_widths)) != len(bit_widths):
         raise ValueError("bit widths must be unique")
-    if k1 not in K1_VARIANTS:
-        raise ValueError(f"unknown K1 variant {k1!r}; choose from {K1_VARIANTS}")
+    if k1 not in K1_VARIANTS or k1 == "unordered":
+        raise ValueError(f"unknown K1 variant {k1!r}; choose from ('reference', 'optimized')")
+    if threads is not None and not (1 <= threads <= MAX_CPU_THREADS):
+        raise ValueError(f"--threads must be between 1 and {MAX_CPU_THREADS}, not {threads}")
     if input_family not in INPUT_FAMILIES:
         raise ValueError(f"unknown input family {input_family!r}; choose from {INPUT_FAMILIES}")
     if input_family != "model" and (model_tensors is not None or model_limit is not None):
@@ -94,23 +101,40 @@ def run_benchmark_matrix(
     if "cpu" not in backends:
         raise ValueError("the CPU comparator is required; include 'cpu' in backends")
     # Reject a bad path selection or trial count before touching the machine or disk.
-    paths = build_paths(backends, boundaries, transfer_policies)
+    paths = build_paths(
+        backends, boundaries, transfer_policies, include_unordered=include_unordered
+    )
     trial_orders(paths, trials)
 
-    # Revision 3: every probe and benchmark process runs off physical core 0.
-    with benchmark_process_affinity() as affinity:
-        git_prov = collect_git_provenance(root)
+    git_prov = collect_git_provenance(root)
+    pci_bus_id: str | None = None
+    if "cuda" in backends:
+        try:
+            probe = query_device_attributes(root, git_prov=git_prov)
+            raw_bus = probe.attributes.get("pci_bus_id")
+            if isinstance(raw_bus, str) and raw_bus:
+                pci_bus_id = raw_bus
+        except (FileNotFoundError, RuntimeError, OSError, TypeError, ValueError):
+            pci_bus_id = None
 
+    affinity_ctx = (
+        benchmark_process_affinity(affinity_mask=affinity_mask, pci_bus_id=pci_bus_id)
+        if (affinity_mask is not None or pci_bus_id is not None)
+        else benchmark_process_affinity()
+    )
+    with affinity_ctx as affinity:
         target_dir = output_dir or snapshot_path(
             root, git_prov["code_revision_short"], input_family, pilot=pilot
         )
         date_str = datetime.now().astimezone().strftime("%Y-%m-%d")
         check_snapshot(target_dir, git_prov, allow_dirty=allow_dirty)
 
-        # Revision 3: judge the machine before any benchmark process starts. A pilot is
+        # Judge the machine before any benchmark process starts. A pilot is
         # non-evidence by design, so it records the check without enforcing it.
         facts = (
-            probe_readiness_facts(root, git_prov) if readiness_facts is None else readiness_facts
+            probe_readiness_facts(root, git_prov, pci_bus_id=pci_bus_id)
+            if readiness_facts is None
+            else readiness_facts
         )
         failures = check_readiness(facts)
         if failures and not (ignore_readiness or pilot):
@@ -180,6 +204,8 @@ def run_benchmark_matrix(
             model_limit=model_limit,
             k1=k1,
             monitoring=monitoring,
+            threads=threads,
+            pci_bus_id=pci_bus_id,
         )
         Sweep(settings).run()
         final_snapshot = snapshot.commit()

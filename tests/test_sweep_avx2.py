@@ -28,9 +28,7 @@ from stoquant.stats import (
 
 def test_avx2_path_is_opt_in_and_leaves_the_default_design_unchanged():
     default = build_paths(["cpu", "cuda"])
-    assert trial_orders(default, DEFAULT_TRIALS) == trial_orders(
-        [path.label for path in default], DEFAULT_TRIALS
-    )
+    assert trial_orders(default, 24) == trial_orders([path.label for path in default], 24)
     assert trial_design(len(default)) == "all-permutations"
     assert all(path.backend != "cpu-avx2" for path in default)
 
@@ -38,20 +36,22 @@ def test_avx2_path_is_opt_in_and_leaves_the_default_design_unchanged():
     assert [path.label for path in paths] == [
         "cpu-comparator",
         "cpu-avx2-optimized",
+        "cpu-avx2-unordered",
         "cuda-resident",
-        "cuda-resident-graph",
+        "cuda-resident-unordered",
         "cuda-host-origin",
     ]
     if os.name == "nt":
         assert paths[1].extra_args == []
     assert paths[1].policy == "none"
-    # Five paths need a Williams design, so the default 24 trials no longer divide.
+    # Six paths need a Williams design of 6 orders, so 22 trials do not divide.
     assert trial_design(len(paths)) == "williams"
-    with pytest.raises(ValueError, match="multiple of 10"):
+    with pytest.raises(ValueError, match="multiple of 6"):
         trial_orders(paths, DEFAULT_TRIALS)
     assert [path.label for path in build_paths(["cpu", "cpu-avx2"])] == [
         "cpu-comparator",
         "cpu-avx2-optimized",
+        "cpu-avx2-unordered",
     ]
 
 
@@ -70,29 +70,28 @@ def test_linux_avx2_path_passes_the_pinned_affinity_as_its_team_size():
 
 def test_avx2_path_is_descriptive_and_never_an_inversion():
     paths = build_paths(["cpu", "cpu-avx2", "cuda"])
-    medians = [10.0, 2.0, 1.0, 0.8, 4.0]
+    medians = [10.0, 2.0, 1.9, 1.0, 0.95, 4.0]
     cases = [{"statistics": fake_stats(m)} for m in medians]
     compare_case_group(cases, paths)
     stats = {path.label: case["statistics"] for path, case in zip(paths, cases, strict=True)}
 
     avx2 = stats["cpu-avx2-optimized"]
     assert avx2["baseline"] == "cpu-comparator"
-    assert avx2["speedup_vs_cpu"] == 5.0
+    assert avx2["speedup_vs_cpu"] == pytest.approx(5.0)
     assert avx2["verdict"] == "faster"
     assert avx2["descriptive"] is True
     assert avx2["boundary_inversion"] is False
     for key in ("direction_supported", "magnitude_supported", "claim_supported_rev2"):
         assert avx2[key] is None
-    # CUDA claims stay against the scalar comparator; the AVX2 ratio is descriptive.
+    # CUDA claims use cpu-avx2-optimized as their primary baseline; vs_comparator is descriptive.
     host = stats["cuda-host-origin"]
-    assert host["baseline"] == "cpu-comparator"
-    assert host["speedup_vs_cpu"] == 2.5
+    assert host["baseline"] == "cpu-avx2-optimized"
+    assert host["speedup_vs_cpu"] == pytest.approx(0.5)
+    assert host["verdict"] == "slower"
     assert host["direction_supported"] is True
-    assert host["vs_cpu_avx2"]["speedup_vs_cpu_avx2"] == 0.5
-    assert host["vs_cpu_avx2"]["verdict"] == "slower"
-    assert host["vs_cpu_avx2"]["descriptive"] is True
-    assert "direction_supported" not in host["vs_cpu_avx2"]
-    assert "vs_cpu_avx2" not in stats["cpu-comparator"]
+    assert host["vs_comparator"]["speedup_vs_comparator"] == pytest.approx(2.5)
+    assert host["vs_comparator"]["descriptive"] is True
+    assert "direction_supported" not in host["vs_comparator"]
 
 
 def test_build_flags_are_selected_by_source_file():
@@ -178,11 +177,15 @@ def test_driver_cpu_avx2_snapshot_records_threads_and_flags(tmp_path):
         readiness_facts=READY_FACTS,
     )
     manifest = json.loads((snapshot_dir / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["matrix_parameters"]["paths"] == ["cpu-comparator", "cpu-avx2-optimized"]
+    assert manifest["matrix_parameters"]["paths"] == [
+        "cpu-comparator",
+        "cpu-avx2-optimized",
+        "cpu-avx2-unordered",
+    ]
     assert manifest["all_cases_passed"] is True
     flags = manifest["build_flags"]
     if os.name == "nt":
-        assert "/fp:strict" in flags["comparator_c"]
+        assert "/fp:precise" in flags["comparator_c"]
         assert "/arch:AVX2" not in flags["comparator_c"]
         assert "/arch:AVX2" in flags["avx2_c"]
         assert "/openmp" in flags["avx2_c"]

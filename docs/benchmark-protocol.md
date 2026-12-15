@@ -608,6 +608,47 @@ Timed CUDA repetitions do not copy or inspect the device status or the validatio
 - Report median and interquartile range.
 - Run each path as a separate process in several trials with balanced path order (default 24 trials, every ordering of the four paths once; a Williams design for the extension's larger path sets), and report each case's per-trial medians and spread ratio. Within-process IQR understates run-to-run variation, especially for sub-millisecond GPU paths dominated by launch and synchronization latency.
 
+## Current pre-registered study protocol
+
+This section supersedes the earlier revision 3 and nine-size grid protocols above for new full-matrix runs. Earlier snapshots remain historical records only.
+
+### Matrix and paths
+
+- **Inputs:**
+  - **Dense:** standard-normal FP32 vectors at every power of two from `2^10` to `2^26` (17 sizes), input seed `2026`.
+  - **Sparse:** the same 17 sizes with 90% zeros from a Bernoulli mask with seed `1021`.
+  - **Model:** `--model-tensors distinct` (17 distinct synthetic ResNet-18 shapes spanning 10 to 2,359,296 elements), input seed `2026`.
+  - **Bit widths:** 4 and 8 for every input.
+- **Paths (11):**
+  1. `cpu-comparator` (scalar C, host-to-host; reference implementation, descriptive timing).
+  2. `cpu-avx2-optimized` (multithreaded AVX2, host-to-host; primary baseline for resident and host-origin CUDA).
+  3. `cpu-avx2-unordered` (multithreaded AVX2 with vectorized per-thread lane accumulators folded with OpenMP `reduction(+)`, host-to-host; C2 identity-cost baseline only, benchmark-only).
+  4. `cpu-avx2-gpu-origin` (multithreaded AVX2, device-to-host pageable; primary baseline for `cuda-gpu-origin`).
+  5. `cpu-avx2-gpu-origin-pinned` (multithreaded AVX2, device-to-host pinned; primary baseline for `cuda-gpu-origin-pinned`).
+  6. `cuda-resident` (`--k1 optimized`, device-to-device; kernel-only).
+  7. `cuda-resident-unordered` (`--k1 unordered` using `cub::DeviceReduce::Sum` for Pass 2, device-to-device; C2 identity-cost baseline only, benchmark-only).
+  8. `cuda-host-origin` (`--k1 optimized`, host-to-host pageable; transfer-inclusive).
+  9. `cuda-host-origin-pinned` (`--k1 optimized`, host-to-host pinned; transfer-inclusive).
+  10. `cuda-gpu-origin` (`--k1 optimized`, device-to-host pageable; transfer-inclusive).
+  11. `cuda-gpu-origin-pinned` (`--k1 optimized`, device-to-host pinned; transfer-inclusive).
+- Every fixed-order CUDA path uses `--k1 optimized`. The scalar `cpu-gpu-origin` paths and `cuda-resident-graph` leave the matrix.
+- **Unordered baseline fairness:** both unordered paths keep the two-pass max-rescaled L2 norm, finiteness checks, K2, K3, and floating-point contraction flags identical to their fixed-order twins; only the Pass 2 sum-of-squares reduction order changes. `stoquant compress`, `bench --record-output`, and `bench --output` reject both unordered paths and write no `.msq` file. `stoquant bench` emits in-memory `record_sha256` and `scale_bits_hex` for every path, and each unordered cell records `bytes_match`, `scale_match`, `scale_ulp_diff`, and per-trial `scale_bits_hex`.
+- **Repetition and warm-up design:** 20 s initial GPU warm-up, 3 s per-case GPU warm-up, 1 s adaptive in-process warm-up (floor 10), 30 timed repetitions per process, 22 trials per path (one balanced Williams design for 11 paths), case-order seed `612`, input seed `2026`, compression seed `42`.
+
+### Pre-registered analysis
+
+- **Primary measurand:** synchronized host wall-clock `samples_ms` for all 11 paths. Contiguous device-event `kernel_ms` (K1 start to K3 stop) is a secondary diagnostic excluded from `STAGE_KEYS` and `other_ms`.
+- **Trial statistic:** per-trial median of the 30 timed repetitions. Per-trial stage arrays (`trial_k1_medians_ms`, `trial_kernel_medians_ms`) are stored in each `case_*.json`, and their across-trial medians (`k1_median_ms`, `kernel_median_ms`) appear in `summary.csv`.
+- **Bootstrap procedure:** paired trial ratios over the 22 trials, point estimate `exp(mean(log(r_t)))`, 95% percentile bootstrap CI over 10,000 resamples of trial indices `{0..21}` with `numpy.random.default_rng(31)` reset per comparison and `numpy.percentile(..., method="linear")`. Any non-positive or non-finite trial median marks the comparison `inconclusive` without taking logs.
+- **C3 speedup verdicts (`r_t = baseline_t / candidate_t`):** `faster` when 95% CI lower bound `> 1` and no boundary inversion; `slower` when 95% CI upper bound `< 1` and no boundary inversion; `inconclusive` otherwise.
+- **Boundary inversions:** within each transfer policy, check across-trial median wall time for `cuda-resident <= cuda-gpu-origin <= cuda-host-origin` and `cpu-avx2-optimized <= cpu-avx2-gpu-origin` (`cuda-resident` sits in the `pageable` policy group). An inversion vetoes `faster` and `slower` headline claims for the affected policy group.
+- **C2 identity cost (`overhead_t = fixed_t / unordered_t`):** evaluated for both end-to-end `samples_ms` and per-trial `k1_ms`. Mutually exclusive 4-state verdict: `negligible` when the whole 95% CI lies within `[0.95, 1.05]`; `overhead` when not negligible and CI lower bound `> 1`; `speedup` when not negligible and CI upper bound `< 1`; `inconclusive` otherwise. For transfer-inclusive boundaries, report the median and 95% bootstrap CI of per-trial `(k1_fixed_t - k1_unordered_t) / wall_boundary_t`.
+- **Replication and multiplicity:** each platform runs the full matrix twice. A headline claim requires both runs to agree on the verdict (3-state for C3, 4-state for C2); disagreeing cells are marked `unstable`. Cells where either path's across-trial median wall time or the paired geometric-mean ratio differs by more than 10% (`max(v1, v2) / min(v1, v2) > 1.10`) are flagged `magnitude-drift`.
+- **Crossover (dense and sparse only):** evaluated on replicated verdicts (treating `unstable` as unresolved): (1) all 17 sizes unresolved -> `unresolved (no supported direction)`; (2) no `slower`, at least one `faster`, and monotone `faster` upward -> `below 2^10` or `below <smallest Faster> (smaller sizes unresolved)`; (3) no `faster`, at least one `slower` -> `above 2^26` or `above <largest Slower> (larger sizes unresolved)`; (4) both present with `largest Slower < smallest Faster` and monotone `faster` upward -> `[largest Slower, smallest Faster]`; (5) otherwise report every verdict transition.
+- **Identity (C1):** verified via `record_sha256` across all deterministic paths of each cell and via `stoquant identity-digests` (scalar C, AVX2, and 5 CUDA launch geometries `(256, auto)`, `(32, 1)`, `(128, 7)`, `(512, 1)`, `(1024, 3)` over dense `2^14`, dense `2^14 + 3`, sparse `2^14`, and `layer1.0.conv1.weight` at 4 and 8 bits).
+- **Platform affinity and readiness:** neither platform excludes logical CPUs 0 and 1. On Windows, `--affinity-mask` applies `SetProcessAffinityMask`; on Linux, the driver resolves device 0's PCI bus ID via `cudaDeviceGetPCIBusId`, intersects the GPU-local NUMA node CPUs with the inherited cpuset via `os.sched_setaffinity`, and sets `OMP_PROC_BIND=close` and `OMP_PLACES=cores` (falling back to the inherited cpuset if unavailable). `ApplicationsClocksSetting` (`0x2`) is benign; `[N/A]` on MIG instances is recorded as context; Linux records `/proc/loadavg` and `vmstat 1 3` idle% as context and uses `min(MemAvailable, cgroup_available)` for available memory.
+- **Thread-placement pilot:** `stoquant pilot` tests AVX2 thread counts and affinity masks at `2^24` dense, 8-bit (5 trials x 30 reps), choosing the lowest median wall time (within 1%, preferring fewer threads, then `default` over `even-logical-cpus` over `p-core`) and fixing the winner via `--threads` and `--affinity-mask` for all four AVX2 paths.
+
 ## Required provenance
 
 Each case records seeds, invocation identifiers, code revision, build flags, hardware, transfer policy, header and payload bytes, timing boundary, and correctness status.

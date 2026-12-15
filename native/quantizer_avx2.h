@@ -23,6 +23,8 @@ sq_status sq_avx2_compute_scale_with_workspace(const float *values,
                                                float *partials,
                                                size_t partial_capacity,
                                                int threads);
+sq_status sq_avx2_compute_scale_unordered(const float *values, size_t count,
+                                          float *scale, int threads);
 void sq_avx2_rng_words(const sq_rng_stream *s, uint64_t n, uint32_t *out,
                        int threads);
 sq_status sq_avx2_encode_payload(uint8_t bit_width, const float *values,

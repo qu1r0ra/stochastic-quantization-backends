@@ -31,6 +31,7 @@ def bench_payload(
     default_boundary = {
         "cpu": "host-host",
         "cpu-avx2": "host-host",
+        "cpu-avx2-unordered": "host-host",
         "cuda": "resident",
     }[backend]
     boundary = option_value(extra_args, "--boundary", default_boundary) or default_boundary
@@ -56,21 +57,23 @@ def bench_payload(
     }
     if backend == "cuda":
         configuration["k1"] = k1
-    if backend == "cpu-avx2":
+    if backend in {"cpu-avx2", "cpu-avx2-unordered"}:
         configuration["threads"] = int(option_value(extra_args, "--threads", "4") or "4")
 
     payload: dict[str, Any] = {
         "configuration": configuration,
         "samples_ms": [sample] * reps,
+        "record_sha256": "0" * 64,
+        "scale_bits_hex": "0x3f800000",
         "header_bytes": 20,
         "payload_bytes": count if bits == 8 else (count + 1) // 2,
     }
     if backend == "cuda":
         stage_keys = {
-            "resident": ("k1_ms", "k2_ms", "k3_ms"),
+            "resident": ("k1_ms", "k2_ms", "k3_ms", "kernel_ms"),
             "resident-graph": (),
-            "host-origin": ("k1_ms", "k2_ms", "k3_ms", "h2d_ms", "d2h_ms"),
-            "gpu-origin": ("k1_ms", "k2_ms", "k3_ms", "d2h_ms"),
+            "host-origin": ("k1_ms", "k2_ms", "k3_ms", "kernel_ms", "h2d_ms", "d2h_ms"),
+            "gpu-origin": ("k1_ms", "k2_ms", "k3_ms", "kernel_ms", "d2h_ms"),
         }[boundary]
         for key in stage_keys:
             payload[key] = [sample] * reps
@@ -79,6 +82,12 @@ def bench_payload(
     elif backend == "cpu" and boundary == "gpu-origin":
         payload["d2h_ms"] = [sample] * reps
         payload["cpu_ms"] = [sample] * reps
+    elif backend == "cpu-avx2" and boundary == "gpu-origin":
+        payload["k1_ms"] = [sample] * reps
+        payload["d2h_ms"] = [sample] * reps
+        payload["cpu_ms"] = [sample] * reps
+    elif backend in {"cpu-avx2", "cpu-avx2-unordered"}:
+        payload["k1_ms"] = [sample] * reps
     return payload
 
 

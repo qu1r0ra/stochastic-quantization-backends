@@ -13,9 +13,9 @@ from stoquant.design import (
     DEFAULT_BITS,
     DEFAULT_CASE_ORDER_SEED,
     DEFAULT_COUNTS,
+    DEFAULT_K1,
     DEFAULT_TRIALS,
     EXTENSION_BOUNDARIES,
-    K1_VARIANTS,
     PILOT_PROFILE,
     TRANSFER_POLICIES,
 )
@@ -99,13 +99,32 @@ def main(argv: list[str] | None = None, prog: str | None = None) -> None:
         "--backends",
         type=str,
         nargs="+",
-        default=["cpu", "cuda"],
-        help=(
-            "Backends to benchmark (cpu, cuda, cpu-avx2); cpu-avx2 adds the "
-            "descriptive AVX2 comparator path"
-        ),
+        default=["cpu", "cpu-avx2", "cuda"],
+        help="Backends to benchmark (cpu, cpu-avx2, cuda)",
     )
-    parser.add_argument("--k1", choices=K1_VARIANTS, default="reference", help="CUDA K1 variant")
+    parser.add_argument(
+        "--k1",
+        choices=("reference", "optimized"),
+        default=DEFAULT_K1,
+        help="CUDA K1 variant for fixed-order paths (default: optimized)",
+    )
+    parser.add_argument(
+        "--threads",
+        type=int,
+        default=None,
+        help="OpenMP thread count applied identically to all AVX2 paths",
+    )
+    parser.add_argument(
+        "--affinity-mask",
+        type=str,
+        default=None,
+        help="Explicit process affinity mask (hex/int, 'default', or 'even-logical-cpus')",
+    )
+    parser.add_argument(
+        "--no-unordered",
+        action="store_true",
+        help="Omit the two benchmark-only unordered C2 paths",
+    )
     parser.add_argument(
         "--boundaries",
         type=str,
@@ -206,6 +225,9 @@ def main(argv: list[str] | None = None, prog: str | None = None) -> None:
             model_tensors=args.model_tensors,
             model_limit=args.model_limit,
             k1=args.k1,
+            threads=args.threads,
+            affinity_mask=args.affinity_mask,
+            include_unordered=not args.no_unordered,
         )
         manifest = read_manifest(snapshot_dir / "manifest.json")
         if not manifest["all_cases_passed"]:

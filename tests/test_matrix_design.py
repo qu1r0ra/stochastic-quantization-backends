@@ -15,19 +15,19 @@ from stoquant.matrix import run_benchmark_matrix
 
 
 def test_trial_orders_cover_every_permutation_once():
-    paths = build_paths(["cpu", "cuda"])
-    orders = trial_orders(paths, DEFAULT_TRIALS)
-    assert DEFAULT_TRIALS == 24
-    assert len({tuple(order) for order in orders}) == 24
-    for position in range(4):
-        assert sorted(order[position] for order in orders) == sorted([0, 1, 2, 3] * 6)
+    paths = build_paths(["cpu", "cuda"], include_unordered=False)
+    orders = trial_orders(paths, 6)
+    assert DEFAULT_TRIALS == 22
+    assert len({tuple(order) for order in orders}) == 6
+    for position in range(3):
+        assert sorted(order[position] for order in orders) == sorted([0, 1, 2] * 2)
 
 
-def test_default_paths_are_the_revision_3_paths():
+def test_default_paths_are_the_pcsc_paths():
     assert [path.label for path in build_paths(["cpu", "cuda"])] == [
         "cpu-comparator",
         "cuda-resident",
-        "cuda-resident-graph",
+        "cuda-resident-unordered",
         "cuda-host-origin",
     ]
     assert [path.label for path in build_paths(["cpu"])] == ["cpu-comparator"]
@@ -39,20 +39,22 @@ def test_default_paths_are_the_revision_3_paths():
 
 
 def test_extension_paths_follow_a_fixed_order():
-    paths = build_paths(["cpu", "cuda"], ["gpu-origin"], ["pinned", "pageable"])
+    paths = build_paths(["cpu", "cpu-avx2", "cuda"], ["gpu-origin"], ["pinned", "pageable"])
     assert [path.label for path in paths] == [
         "cpu-comparator",
+        "cpu-avx2-optimized",
+        "cpu-avx2-unordered",
+        "cpu-avx2-gpu-origin",
+        "cpu-avx2-gpu-origin-pinned",
         "cuda-resident",
-        "cuda-resident-graph",
+        "cuda-resident-unordered",
         "cuda-host-origin",
         "cuda-host-origin-pinned",
-        "cpu-gpu-origin",
         "cuda-gpu-origin",
-        "cpu-gpu-origin-pinned",
         "cuda-gpu-origin-pinned",
     ]
     assert paths[-1].extra_args == ["--boundary", "gpu-origin", "--transfer-policy", "pinned"]
-    assert paths[5].extra_args == ["--boundary", "gpu-origin"]
+    assert paths[-2].extra_args == ["--boundary", "gpu-origin"]
 
 
 @pytest.mark.parametrize(
@@ -87,24 +89,24 @@ def test_williams_rows_balance_position_and_predecessor(n):
 
 
 def test_trial_design_switches_to_williams_above_four_paths():
-    paths = build_paths(["cpu", "cuda"], ["gpu-origin"], ["pageable", "pinned"])
+    paths = build_paths(["cpu", "cpu-avx2", "cuda"], ["gpu-origin"], ["pageable", "pinned"])
     assert trial_design(4) == "all-permutations"
     assert trial_design(len(paths)) == "williams"
-    orders = trial_orders(paths, 36)
-    assert orders[:18] == williams_rows(9)
-    assert orders[18:] == williams_rows(9)
-    with pytest.raises(ValueError, match="multiple of 18"):
+    orders = trial_orders(paths, 44)
+    assert orders[:22] == williams_rows(11)
+    assert orders[22:] == williams_rows(11)
+    with pytest.raises(ValueError, match="multiple of 22"):
         trial_orders(paths, 24)
 
 
 def test_extension_rejects_bad_trials_before_touching_disk(tmp_path):
-    with pytest.raises(ValueError, match="multiple of 18"):
+    with pytest.raises(ValueError, match="multiple of 22"):
         run_benchmark_matrix(
             root=ROOT,
             output_dir=tmp_path / "out",
             counts=[1024],
             bit_widths=[8],
-            backends=["cpu", "cuda"],
+            backends=["cpu", "cpu-avx2", "cuda"],
             trials=24,
             boundaries=["gpu-origin"],
             transfer_policies=["pageable", "pinned"],

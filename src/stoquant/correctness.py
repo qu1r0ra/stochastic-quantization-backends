@@ -224,11 +224,11 @@ def compress_cuda_reference(run: RecordRun) -> bytes:
 
 
 def record_other_paths(run: RecordRun, paths: Sequence[BenchPath]) -> dict[BenchPath, Path]:
-    """One bench record per selected path except the comparator."""
+    """One bench record per selected deterministic path except the comparator."""
     bench_paths: dict[BenchPath, Path] = {
         path: run.record_path(f"bench_{path.label}")
         for path in paths
-        if path.boundary != COMPARATOR.boundary
+        if path.boundary != COMPARATOR.boundary and not path.is_unordered
     }
     for path, record_path in bench_paths.items():
         res_bench = run.bench(path.backend, record_path, path.extra_args)
@@ -241,6 +241,28 @@ def record_other_paths(run: RecordRun, paths: Sequence[BenchPath]) -> dict[Bench
                 }
             )
     return bench_paths
+
+
+def compare_unordered_digest(
+    fixed_sha256: str | None,
+    fixed_scale_hex: str | None,
+    unordered_sha256: str | None,
+    unordered_scale_hex: str | None,
+) -> dict[str, Any]:
+    """Compare an unordered path's in-memory digest and scale bits against its fixed twin."""
+    if not (fixed_sha256 and fixed_scale_hex and unordered_sha256 and unordered_scale_hex):
+        return {
+            "bytes_match": None,
+            "scale_match": None,
+            "scale_ulp_diff": None,
+        }
+    fixed_u32 = int(fixed_scale_hex, 16)
+    unordered_u32 = int(unordered_scale_hex, 16)
+    return {
+        "bytes_match": unordered_sha256 == fixed_sha256,
+        "scale_match": unordered_u32 == fixed_u32,
+        "scale_ulp_diff": abs(unordered_u32 - fixed_u32),
+    }
 
 
 def check_cross_path_identity(

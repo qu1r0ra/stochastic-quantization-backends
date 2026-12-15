@@ -64,16 +64,14 @@ def test_claim_spread_thresholds_are_inclusive_at_exactly_1_25():
 
 def test_verdict_boundaries_are_strict_and_invalid_medians_are_inconclusive():
     baseline = compute_case_statistics([[2.0], [3.0]])
-    touches_faster_boundary = compute_case_statistics([[1.0], [2.0]])
-    assert compare_speedup(baseline, touches_faster_boundary, "speedup")["verdict"] == (
-        "inconclusive"
-    )
+    # Equal trial medians -> ratio 1.0 -> CI [1.0, 1.0] -> inconclusive.
+    equal = compute_case_statistics([[2.0], [3.0]])
+    assert compare_speedup(baseline, equal, "speedup")["verdict"] == "inconclusive"
 
-    touches_slower_boundary = compute_case_statistics([[1.0], [2.0]])
-    candidate = compute_case_statistics([[2.0], [3.0]])
-    assert compare_speedup(touches_slower_boundary, candidate, "speedup")["verdict"] == (
-        "inconclusive"
-    )
+    # Mixed trial ratios straddling 1.0 -> CI spans 1.0 -> inconclusive.
+    mixed_base = compute_case_statistics([[1.0], [2.0], [1.0], [2.0]])
+    mixed_cand = compute_case_statistics([[2.0], [1.0], [2.0], [1.0]])
+    assert compare_speedup(mixed_base, mixed_cand, "speedup")["verdict"] == "inconclusive"
 
     for invalid in (0.0, float("nan")):
         measured = compute_case_statistics([[invalid], [1.0]])
@@ -134,7 +132,7 @@ def test_bootstrap_ci_is_deterministic_and_brackets_the_point_estimate():
 def test_boundary_inversion_covers_every_resident_path():
     assert boundary_inversion({"resident": 1.0, "host-origin": 2.0}) is False
     assert boundary_inversion({"resident": 3.0, "host-origin": 2.0}) is True
-    assert boundary_inversion({"resident": 1.0, "resident-graph": 2.5, "host-origin": 2.0}) is True
+    assert boundary_inversion({"resident": 1.0, "gpu-origin": 2.5, "host-origin": 2.0}) is True
     assert boundary_inversion({"resident": 1.0}) is False
 
 
@@ -161,7 +159,7 @@ def test_boundary_inversion_vetoes_a_selected_partner_without_a_median():
     assert (
         boundary_inversion(
             {"resident": 1.0, "host-origin": 2.0},
-            selected_keys={"resident", "resident-graph", "host-origin"},
+            selected_keys={"resident", "gpu-origin", "host-origin"},
         )
         is True
     )
@@ -171,23 +169,25 @@ def test_boundary_inversion_vetoes_a_selected_host_path_without_a_median():
     assert (
         boundary_inversion(
             {"resident": 1.0},
-            selected_keys={"resident", "resident-graph", "host-origin"},
+            selected_keys={"resident", "host-origin"},
         )
         is True
     )
 
 
 def test_case_group_uses_policy_matched_baselines_and_groups():
-    paths = build_paths(["cpu", "cuda"], ["gpu-origin"], ["pageable", "pinned"])
+    paths = build_paths(["cpu", "cpu-avx2", "cuda"], ["gpu-origin"], ["pageable", "pinned"])
     medians = {
-        "cpu-comparator": 10.0,
+        "cpu-comparator": 20.0,
+        "cpu-avx2-optimized": 10.0,
+        "cpu-avx2-unordered": 9.8,
+        "cpu-avx2-gpu-origin": 12.0,
+        "cpu-avx2-gpu-origin-pinned": 11.0,
         "cuda-resident": 1.0,
-        "cuda-resident-graph": 0.8,
+        "cuda-resident-unordered": 0.95,
         "cuda-host-origin": 4.0,
         "cuda-host-origin-pinned": 3.0,
-        "cpu-gpu-origin": 12.0,
         "cuda-gpu-origin": 2.0,
-        "cpu-gpu-origin-pinned": 11.0,
         # Faster than resident: an inversion in the pinned group only.
         "cuda-gpu-origin-pinned": 0.5,
     }
@@ -196,14 +196,13 @@ def test_case_group_uses_policy_matched_baselines_and_groups():
     stats = {path.label: case["statistics"] for path, case in zip(paths, cases, strict=True)}
 
     assert stats["cpu-comparator"]["verdict"] == "comparator"
-    assert stats["cuda-host-origin"]["baseline"] == "cpu-comparator"
-    assert stats["cpu-gpu-origin"]["baseline"] == "cpu-comparator"
-    assert stats["cuda-gpu-origin"]["baseline"] == "cpu-gpu-origin"
-    assert stats["cuda-gpu-origin-pinned"]["baseline"] == "cpu-gpu-origin-pinned"
-    assert stats["cuda-gpu-origin"]["speedup_vs_cpu"] == 6.0
-    # A CPU path that adds a download must not beat the comparator; it does not here.
-    assert stats["cpu-gpu-origin"]["verdict"] == "slower"
-    assert stats["cpu-gpu-origin"]["boundary_inversion"] is False
+    assert stats["cuda-host-origin"]["baseline"] == "cpu-avx2-optimized"
+    assert stats["cpu-avx2-gpu-origin"]["baseline"] == "cpu-avx2-optimized"
+    assert stats["cuda-gpu-origin"]["baseline"] == "cpu-avx2-gpu-origin"
+    assert stats["cuda-gpu-origin-pinned"]["baseline"] == "cpu-avx2-gpu-origin-pinned"
+    assert stats["cuda-gpu-origin"]["speedup_vs_cpu"] == pytest.approx(6.0)
+    assert stats["cpu-avx2-gpu-origin"]["verdict"] == "slower"
+    assert stats["cpu-avx2-gpu-origin"]["boundary_inversion"] is False
 
     for label in ("cuda-resident", "cuda-host-origin", "cuda-gpu-origin"):
         assert stats[label]["boundary_inversion"] is False
@@ -213,26 +212,29 @@ def test_case_group_uses_policy_matched_baselines_and_groups():
         assert stats[label]["direction_supported"] is False
 
     vs_pageable = stats["cuda-host-origin-pinned"]["vs_pageable"]
-    assert vs_pageable["speedup_vs_pageable"] == 4.0 / 3.0
-    assert vs_pageable["verdict"] == "faster"
+    assert vs_pageable["speedup_vs_pageable"] == pytest.approx(4.0 / 3.0)
+    assert vs_pageable["verdict"] == "inconclusive"
     assert vs_pageable["boundary_inversion"] is True
     assert vs_pageable["direction_supported"] is False
     assert "vs_pageable" not in stats["cuda-host-origin"]
 
     vs_comparator = stats["cuda-gpu-origin"]["vs_comparator"]
-    assert vs_comparator["speedup_vs_comparator"] == 5.0
+    assert vs_comparator["speedup_vs_comparator"] == pytest.approx(10.0)
     assert vs_comparator["descriptive"] is True
     assert "direction_supported" not in vs_comparator
-    assert stats["cuda-resident-graph"]["vs_resident"]["boundary_inversion"] is False
 
 
 def test_cuda_claims_fail_closed_when_a_selected_veto_path_failed():
-    paths = build_paths(["cpu", "cuda"])
+    paths = build_paths(["cpu", "cpu-avx2", "cuda"], ["gpu-origin"], ["pageable"])
     medians = {
-        "cpu-comparator": 10.0,
+        "cpu-comparator": 20.0,
+        "cpu-avx2-optimized": 10.0,
+        "cpu-avx2-unordered": 9.8,
+        "cpu-avx2-gpu-origin": 12.0,
         "cuda-resident": 1.0,
-        "cuda-resident-graph": None,
+        "cuda-resident-unordered": 0.95,
         "cuda-host-origin": 4.0,
+        "cuda-gpu-origin": None,
     }
     cases = [
         {"statistics": None if medians[path.label] is None else fake_stats(medians[path.label])}
@@ -252,28 +254,39 @@ def test_cuda_claims_fail_closed_when_a_selected_veto_path_failed():
 
 
 def test_cpu_gpu_origin_faster_than_the_comparator_is_an_inversion():
-    paths = build_paths(["cpu", "cuda"], ["gpu-origin"], ["pageable"])
-    medians = [10.0, 1.0, 0.8, 4.0, 9.0, 2.0]
-    cases = [{"statistics": fake_stats(m)} for m in medians]
+    paths = build_paths(["cpu", "cpu-avx2", "cuda"], ["gpu-origin"], ["pageable"])
+    medians = {
+        "cpu-comparator": 20.0,
+        "cpu-avx2-optimized": 10.0,
+        "cpu-avx2-unordered": 9.8,
+        "cpu-avx2-gpu-origin": 9.0,  # Faster than cpu-avx2-optimized -> inversion!
+        "cuda-resident": 1.0,
+        "cuda-resident-unordered": 0.95,
+        "cuda-host-origin": 4.0,
+        "cuda-gpu-origin": 2.0,
+    }
+    cases = [{"statistics": fake_stats(medians[path.label])} for path in paths]
     compare_case_group(cases, paths)
     stats = {path.label: case["statistics"] for path, case in zip(paths, cases, strict=True)}
-    assert stats["cpu-gpu-origin"]["boundary_inversion"] is True
+    assert stats["cpu-avx2-gpu-origin"]["boundary_inversion"] is True
     assert stats["cuda-gpu-origin"]["boundary_inversion"] is True
     assert stats["cuda-host-origin"]["boundary_inversion"] is False
 
 
 def test_inverted_pageable_twin_vetoes_the_pinning_comparison():
-    paths = build_paths(["cpu", "cuda"], ["gpu-origin"], ["pageable", "pinned"])
+    paths = build_paths(["cpu", "cpu-avx2", "cuda"], ["gpu-origin"], ["pageable", "pinned"])
     medians = {
-        "cpu-comparator": 10.0,
+        "cpu-comparator": 20.0,
+        "cpu-avx2-optimized": 10.0,
+        "cpu-avx2-unordered": 9.8,
+        "cpu-avx2-gpu-origin": 12.0,
+        "cpu-avx2-gpu-origin-pinned": 11.0,
         "cuda-resident": 1.0,
-        "cuda-resident-graph": 0.8,
+        "cuda-resident-unordered": 0.95,
         "cuda-host-origin": 4.0,
         "cuda-host-origin-pinned": 3.0,
-        "cpu-gpu-origin": 12.0,
         # Faster than resident: an inversion in the pageable group only.
         "cuda-gpu-origin": 0.5,
-        "cpu-gpu-origin-pinned": 11.0,
         "cuda-gpu-origin-pinned": 1.5,
     }
     cases = [{"statistics": fake_stats(medians[path.label])} for path in paths]
@@ -288,11 +301,10 @@ def test_inverted_pageable_twin_vetoes_the_pinning_comparison():
 
 
 def test_cuda_resident_claims_fail_closed_when_host_origin_veto_failed():
-    paths = build_paths(["cpu", "cuda"])
+    paths = build_paths(["cpu", "cuda"], include_unordered=False)
     medians = {
         "cpu-comparator": 10.0,
         "cuda-resident": 1.0,
-        "cuda-resident-graph": 0.9,
         "cuda-host-origin": None,
     }
     cases = [
@@ -303,9 +315,8 @@ def test_cuda_resident_claims_fail_closed_when_host_origin_veto_failed():
     compare_case_group(cases, paths)
     stats = {path.label: case["statistics"] for path, case in zip(paths, cases, strict=True)}
 
-    for label in ("cuda-resident", "cuda-resident-graph"):
-        result = stats[label]
-        assert result is not None
-        assert result["boundary_inversion"] is True
-        assert result["direction_supported"] is False
-        assert result["magnitude_supported"] is False
+    result = stats["cuda-resident"]
+    assert result is not None
+    assert result["boundary_inversion"] is True
+    assert result["direction_supported"] is False
+    assert result["magnitude_supported"] is False

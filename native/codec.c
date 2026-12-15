@@ -5,6 +5,13 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef _MSC_VER
+#pragma fp_contract(off)
+#define SQ_NO_VECTOR __pragma(loop(no_vector))
+#else
+#define SQ_NO_VECTOR
+#endif
+
 static const uint8_t sq_magic[4] = {'M', 'S', 'Q', '1'};
 
 sq_status sq_header_encode(uint8_t bit_width, uint64_t count, float scale,
@@ -93,6 +100,7 @@ sq_status sq_decode_record(const uint8_t *record, size_t record_size,
     }
   }
   if (bit_width == SQ_Q8_BITS) {
+    SQ_NO_VECTOR
     for (i = 0; i < n; i++) {
       uint8_t code = record[SQ_HEADER_SIZE + i];
       int signed_code;
@@ -116,6 +124,7 @@ sq_status sq_decode_record(const uint8_t *record, size_t record_size,
         return SQ_ERR_PADDING_NIBBLE;
       }
     }
+    SQ_NO_VECTOR
     for (i = 0; i < n; i++) {
       uint8_t byte_val = payload[i / 2];
       uint8_t code =

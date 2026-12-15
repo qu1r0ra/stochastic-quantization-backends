@@ -39,79 +39,101 @@ COURSE_PROFILE = SweepProfile(
 
 DEFAULT_CASE_ORDER_SEED = 612
 
-# Twenty-four trials run every ordering of the four paths once, balancing both the
-# position of each path and the path that precedes it.
-DEFAULT_TRIALS = 24
-# Publication matrix extension (issue #20): opt-in boundaries and transfer policies.
-# The four revision 3 paths stay the default; the extension adds paths, never changes them.
+# Eleven publication paths require a Williams design of 22 balanced orders.
+DEFAULT_TRIALS = 22
 EXTENSION_BOUNDARIES = ("gpu-origin",)
 TRANSFER_POLICIES = ("pageable", "pinned")
 # All orderings stay affordable up to four paths; beyond that a Williams design
 # balances position and immediate predecessor in n (even) or 2n (odd) rows.
 MAX_PERMUTATION_PATHS = 4
-# Issue #22: the opt-in multithreaded AVX2 comparator. It is timed on the same
-# host-host boundary as the scalar comparator, which stays every claim's baseline.
-HOST_BOUNDARIES = ("comparator", "optimized")
+HOST_BOUNDARIES = ("comparator", "optimized", "unordered")
 MAX_CPU_THREADS = 256  # native SQ_MAX_CPU_THREADS
-K1_VARIANTS = ("reference", "optimized")
+K1_VARIANTS = ("reference", "optimized", "unordered")
+DEFAULT_K1 = "optimized"
 
 
 @dataclass(frozen=True)
 class BenchPath:
     """One timed path: a backend, its timing boundary, and its host transfer policy.
 
-    The comparator is the CPU host-host path, and "optimized" is the AVX2 CPU path on
-    the same boundary. Resident paths move no host data, so their policy is "none";
-    transfer boundaries carry "pageable" or "pinned".
+    Resident paths move no host data, so their policy is "none"; transfer boundaries
+    carry "pageable" or "pinned". Unordered C2 paths are benchmark-only.
     """
 
     backend: str
     boundary: str
     policy: str
+    k1_override: str | None = None
 
     @property
     def key(self) -> str:
+        if self.k1_override == "unordered":
+            return f"{self.boundary}-unordered"
         return f"{self.boundary}-pinned" if self.policy == "pinned" else self.boundary
 
     @property
     def label(self) -> str:
+        if self.backend == "cpu-avx2-unordered":
+            return "cpu-avx2-unordered"
         return f"{self.backend}-{self.key}"
 
     @property
-    def extra_args(self) -> list[str]:
+    def is_unordered(self) -> bool:
+        return self.backend == "cpu-avx2-unordered" or self.k1_override == "unordered"
+
+    @property
+    def is_avx2(self) -> bool:
+        return self.backend in {"cpu-avx2", "cpu-avx2-unordered"}
+
+    def effective_k1(self, default_k1: str) -> str:
+        return self.k1_override if self.k1_override is not None else default_k1
+
+    def build_extra_args(self, threads: int | None = None) -> list[str]:
         args = [] if self.boundary in HOST_BOUNDARIES else ["--boundary", self.boundary]
         if self.policy == "pinned":
             args += ["--transfer-policy", "pinned"]
-        if self.backend == "cpu-avx2" and os.name != "nt":
-            # The Linux binary defaults to the online CPU count, not the inherited
-            # affinity; pass the pinned count so the team matches the Windows rule.
-            args += ["--threads", str(min(len(os.sched_getaffinity(0)), MAX_CPU_THREADS))]
+        if self.is_avx2:
+            if threads is not None:
+                args += ["--threads", str(threads)]
+            elif os.name != "nt":
+                # The Linux binary defaults to the online CPU count, not the inherited
+                # affinity; pass the pinned count so the team matches the Windows rule.
+                args += ["--threads", str(min(len(os.sched_getaffinity(0)), MAX_CPU_THREADS))]
         return args
 
     @property
+    def extra_args(self) -> list[str]:
+        return self.build_extra_args(threads=None)
+
+    @property
     def baseline(self) -> BenchPath | None:
-        """The policy-matched path used for claims against this path."""
-        if self == COMPARATOR:
+        """The policy-matched primary baseline path for claims against this path."""
+        if self == COMPARATOR or self.is_unordered:
             return None
+        if self == AVX2_COMPARATOR:
+            return COMPARATOR
+        if self.backend == "cpu-avx2" and self.boundary == "gpu-origin":
+            return AVX2_COMPARATOR
         if self.backend == "cuda" and self.boundary == "gpu-origin":
-            return BenchPath("cpu", "gpu-origin", self.policy)
+            return BenchPath("cpu-avx2", "gpu-origin", self.policy)
+        if self.backend == "cuda":
+            return AVX2_COMPARATOR
         return COMPARATOR
 
     @property
     def pageable_twin(self) -> BenchPath:
-        return BenchPath(self.backend, self.boundary, "pageable")
+        return BenchPath(self.backend, self.boundary, "pageable", self.k1_override)
 
     @property
     def nested_paths(self) -> tuple[BenchPath, ...]:
         """Paths whose measured work is contained in this path's work."""
-        if self.backend == "cpu" and self.boundary == CPU_GPU_ORIGIN.boundary:
-            return (COMPARATOR,)
+        if self.backend == "cpu-avx2" and self.boundary == AVX2_GPU_ORIGIN.boundary:
+            return (AVX2_COMPARATOR,)
         if self.backend == "cuda" and self.boundary == CUDA_GPU_ORIGIN.boundary:
             return (CUDA_RESIDENT,)
         if self.backend == "cuda" and self.boundary == CUDA_HOST_ORIGIN.boundary:
             return (
                 CUDA_RESIDENT,
-                CUDA_RESIDENT_GRAPH,
                 BenchPath("cuda", CUDA_GPU_ORIGIN.boundary, self.policy),
             )
         return ()
@@ -119,52 +141,57 @@ class BenchPath:
 
 COMPARATOR = BenchPath("cpu", "comparator", "none")
 AVX2_COMPARATOR = BenchPath("cpu-avx2", "optimized", "none")
+AVX2_UNORDERED = BenchPath("cpu-avx2-unordered", "unordered", "none")
+AVX2_GPU_ORIGIN = BenchPath("cpu-avx2", "gpu-origin", "pageable")
+AVX2_GPU_ORIGIN_PINNED = BenchPath("cpu-avx2", "gpu-origin", "pinned")
 CUDA_RESIDENT = BenchPath("cuda", "resident", "none")
-CUDA_RESIDENT_GRAPH = BenchPath("cuda", "resident-graph", "none")
+CUDA_RESIDENT_UNORDERED = BenchPath("cuda", "resident", "none", k1_override="unordered")
 CUDA_HOST_ORIGIN = BenchPath("cuda", "host-origin", "pageable")
 CUDA_HOST_ORIGIN_PINNED = BenchPath("cuda", "host-origin", "pinned")
-CPU_GPU_ORIGIN = BenchPath("cpu", "gpu-origin", "pageable")
 CUDA_GPU_ORIGIN = BenchPath("cuda", "gpu-origin", "pageable")
-CPU_GPU_ORIGIN_PINNED = BenchPath("cpu", "gpu-origin", "pinned")
 CUDA_GPU_ORIGIN_PINNED = BenchPath("cuda", "gpu-origin", "pinned")
 
 REPORT_PATHS = (
     COMPARATOR,
     AVX2_COMPARATOR,
     CUDA_RESIDENT,
-    CUDA_RESIDENT_GRAPH,
     CUDA_HOST_ORIGIN,
 )
 PUBLICATION_PATHS = (
-    *REPORT_PATHS,
+    COMPARATOR,
+    AVX2_COMPARATOR,
+    AVX2_UNORDERED,
+    AVX2_GPU_ORIGIN,
+    AVX2_GPU_ORIGIN_PINNED,
+    CUDA_RESIDENT,
+    CUDA_RESIDENT_UNORDERED,
+    CUDA_HOST_ORIGIN,
     CUDA_HOST_ORIGIN_PINNED,
-    CPU_GPU_ORIGIN,
     CUDA_GPU_ORIGIN,
-    CPU_GPU_ORIGIN_PINNED,
     CUDA_GPU_ORIGIN_PINNED,
 )
 REPORT_LABELS = (
-    "C comparator",
-    "AVX2 comparator (descriptive)",
+    "Scalar C (reference)",
+    "AVX2 optimized",
     "CUDA resident",
-    "CUDA resident-graph",
     "CUDA host-origin",
 )
 PUBLICATION_LABELS = (
-    "C comparator",
-    "AVX2 comparator (descriptive)",
+    "Scalar C (reference)",
+    "AVX2 optimized",
+    "AVX2 unordered",
+    "AVX2 GPU-origin pageable",
+    "AVX2 GPU-origin pinned",
     "CUDA resident",
-    "CUDA resident-graph",
+    "CUDA resident unordered",
     "CUDA host-origin pageable",
     "CUDA host-origin pinned",
-    "CPU GPU-origin pageable",
     "CUDA GPU-origin pageable",
-    "CPU GPU-origin pinned",
     "CUDA GPU-origin pinned",
 )
 PINNED_PAIRS = (
     (CUDA_HOST_ORIGIN, CUDA_HOST_ORIGIN_PINNED),
-    (CPU_GPU_ORIGIN, CPU_GPU_ORIGIN_PINNED),
+    (AVX2_GPU_ORIGIN, AVX2_GPU_ORIGIN_PINNED),
     (CUDA_GPU_ORIGIN, CUDA_GPU_ORIGIN_PINNED),
 )
 
@@ -173,8 +200,10 @@ def build_paths(
     backends: Sequence[str],
     boundaries: Sequence[str] = (),
     transfer_policies: Sequence[str] = ("pageable",),
+    *,
+    include_unordered: bool = True,
 ) -> list[BenchPath]:
-    """The revision 3 paths, then the selected extension paths in a fixed order."""
+    """Selected benchmark paths in a fixed canonical order."""
     unknown = sorted(set(boundaries) - set(EXTENSION_BOUNDARIES))
     if unknown:
         raise ValueError(f"unknown extension boundaries: {unknown}")
@@ -188,19 +217,26 @@ def build_paths(
         raise ValueError("the publication extension needs the 'cuda' backend")
     policies = [policy for policy in TRANSFER_POLICIES if policy in transfer_policies]
 
-    paths = [COMPARATOR]
+    paths: list[BenchPath] = [COMPARATOR]
     if "cpu-avx2" in backends:
         paths.append(AVX2_COMPARATOR)
+        if include_unordered or "cpu-avx2-unordered" in backends:
+            paths.append(AVX2_UNORDERED)
+        if "gpu-origin" in boundaries:
+            for policy in policies:
+                paths.append(BenchPath("cpu-avx2", "gpu-origin", policy))
+    elif "cpu-avx2-unordered" in backends:
+        paths.append(AVX2_UNORDERED)
     if "cuda" in backends:
-        paths += [CUDA_RESIDENT, CUDA_RESIDENT_GRAPH, CUDA_HOST_ORIGIN]
+        paths.append(CUDA_RESIDENT)
+        if include_unordered:
+            paths.append(CUDA_RESIDENT_UNORDERED)
+        paths.append(CUDA_HOST_ORIGIN)
         if "pinned" in policies:
             paths.append(CUDA_HOST_ORIGIN_PINNED)
-    if "gpu-origin" in boundaries:
-        for policy in policies:
-            paths += [
-                BenchPath("cpu", "gpu-origin", policy),
-                BenchPath("cuda", "gpu-origin", policy),
-            ]
+        if "gpu-origin" in boundaries:
+            for policy in policies:
+                paths.append(BenchPath("cuda", "gpu-origin", policy))
     return paths
 
 

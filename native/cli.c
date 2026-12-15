@@ -31,7 +31,8 @@
 #define COUNT_OF(array) (sizeof(array) / sizeof((array)[0]))
 
 #define KERNEL_COLUMNS                                                         \
-  (SQ_BENCH_COLUMN_K1 | SQ_BENCH_COLUMN_K2 | SQ_BENCH_COLUMN_K3)
+  (SQ_BENCH_COLUMN_K1 | SQ_BENCH_COLUMN_K2 | SQ_BENCH_COLUMN_K3 |              \
+   SQ_BENCH_COLUMN_KERNEL)
 
 /* Add a boundary here and in sq_boundary; nothing else in the CLI or the
    report changes. */
@@ -57,7 +58,25 @@ static const sq_legality legality_table[] = {
     {.backend = SQ_BACKEND_CPU_AVX2,
      .boundary = SQ_BOUNDARY_HOST_HOST,
      .name = "host-host",
-     .columns = 0,
+     .columns = SQ_BENCH_COLUMN_K1,
+     .transfers = 0,
+     .needs_cuda = 0,
+     .is_default = 1,
+     .named_on_cli = 0,
+     .id_step = 1},
+    {.backend = SQ_BACKEND_CPU_AVX2,
+     .boundary = SQ_BOUNDARY_GPU_ORIGIN,
+     .name = "gpu-origin",
+     .columns = SQ_BENCH_COLUMN_K1 | SQ_BENCH_COLUMN_D2H | SQ_BENCH_COLUMN_CPU,
+     .transfers = 1,
+     .needs_cuda = 1,
+     .is_default = 0,
+     .named_on_cli = 1,
+     .id_step = 1},
+    {.backend = SQ_BACKEND_CPU_AVX2_UNORDERED,
+     .boundary = SQ_BOUNDARY_HOST_HOST,
+     .name = "host-host",
+     .columns = SQ_BENCH_COLUMN_K1,
      .transfers = 0,
      .needs_cuda = 0,
      .is_default = 1,
@@ -111,6 +130,8 @@ typedef struct {
 static const backend_row backend_table[] = {
     {"cpu", SQ_BACKEND_CPU, ALL_COMMANDS, 0},
     {"cpu-avx2", SQ_BACKEND_CPU_AVX2, ENCODE_COMMANDS, 0},
+    {"cpu-avx2-unordered", SQ_BACKEND_CPU_AVX2_UNORDERED,
+     COMMAND_BIT(SQ_COMMAND_BENCH), 0},
     {"cuda", SQ_BACKEND_CUDA, ALL_COMMANDS, 1},
 };
 
@@ -221,6 +242,8 @@ static int parse_k1(const char *text, int *variant) {
     *variant = SQ_CUDA_K1_REFERENCE;
   } else if (strcmp(text, "optimized") == 0) {
     *variant = SQ_CUDA_K1_OPTIMIZED;
+  } else if (strcmp(text, "unordered") == 0) {
+    *variant = SQ_CUDA_K1_UNORDERED;
   } else {
     return 0;
   }
@@ -228,7 +251,13 @@ static int parse_k1(const char *text, int *variant) {
 }
 
 const char *sq_k1_name(int variant) {
-  return variant == SQ_CUDA_K1_OPTIMIZED ? "optimized" : "reference";
+  if (variant == SQ_CUDA_K1_OPTIMIZED) {
+    return "optimized";
+  }
+  if (variant == SQ_CUDA_K1_UNORDERED) {
+    return "unordered";
+  }
+  return "reference";
 }
 
 static const backend_row *backend_row_for(sq_backend backend) {
@@ -527,12 +556,25 @@ sq_status sq_cli_validate(sq_command command, sq_options *options,
   if (!is_cuda && (options->seen & cuda_only) != 0) {
     return SQ_ERR_ARGUMENT;
   }
+  if (is_cuda && options->k1 == SQ_CUDA_K1_UNORDERED &&
+      command != SQ_COMMAND_BENCH) {
+    return SQ_ERR_ARGUMENT;
+  }
   if (command == SQ_COMMAND_BENCH) {
     const sq_legality *row = NULL;
+    int unordered = options->backend == SQ_BACKEND_CPU_AVX2_UNORDERED ||
+                    (is_cuda && options->k1 == SQ_CUDA_K1_UNORDERED);
 
     status = resolve_bench(options, &row);
     if (status != SQ_OK) {
       return status;
+    }
+    if (is_cuda && options->k1 == SQ_CUDA_K1_UNORDERED &&
+        options->boundary != SQ_BOUNDARY_RESIDENT) {
+      return SQ_ERR_ARGUMENT;
+    }
+    if (unordered && options->output_path != NULL) {
+      return SQ_ERR_ARGUMENT;
     }
     needs_cuda = needs_cuda || row->needs_cuda;
   }
