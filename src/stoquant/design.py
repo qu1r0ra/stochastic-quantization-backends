@@ -204,14 +204,14 @@ def resolve_path_selection(
 ) -> tuple[list[str], list[str]]:
     """Fill unset boundaries and policies: the publication matrix when CUDA is selected."""
     publication = "cuda" in backends
-    resolved_boundaries = (
+    resolved_boundaries: list[str] = (
         list(boundaries)
         if boundaries is not None
         else list(PUBLICATION_BOUNDARIES)
         if publication
         else []
     )
-    resolved_policies = (
+    resolved_policies: list[str] = (
         list(transfer_policies)
         if transfer_policies is not None
         else list(TRANSFER_POLICIES)
