@@ -12,6 +12,10 @@ import importlib
 import sys
 
 COMMANDS = {
+    "analyze": (
+        "stoquant.study_analysis",
+        "Run pre-registered C1-C3 replication and crossover analysis",
+    ),
     "figures": ("stoquant.report", "Render snapshot figures and the report"),
     "bench-matrix": ("stoquant.cli", "Run the benchmark matrix"),
     "identity-digests": (

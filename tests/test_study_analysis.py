@@ -1,0 +1,262 @@
+"""Tests for the pre-registered C1-C3 study analysis pipeline."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from stoquant.design import PUBLICATION_PATHS
+from stoquant.stats import compare_case_group
+from stoquant.study_analysis import analyze_snapshots, main, write_analysis
+
+
+def _make_case(
+    *,
+    input_key: str,
+    count: int,
+    bits: int,
+    path_label: str,
+    backend: str,
+    boundary: str,
+    policy: str,
+    trial_ms: list[float],
+    k1_ms: list[float],
+    digest: str,
+    input_family: str = "dense",
+    bytes_match: bool | None = None,
+) -> dict[str, Any]:
+    ordered = sorted(trial_ms)
+    median_ms = ordered[len(ordered) // 2]
+    k1_ord = sorted(k1_ms)
+    k1_med = k1_ord[len(k1_ord) // 2]
+    case: dict[str, Any] = {
+        "case_id": f"{input_key}_{bits}b_{path_label}",
+        "input_key": input_key,
+        "input_family": input_family,
+        "count": count,
+        "bits": bits,
+        "backend": backend,
+        "timing_boundary": boundary,
+        "transfer_policy": policy,
+        "path_label": path_label,
+        "record_sha256": digest,
+        "correctness": {"status": "passed"},
+        "statistics": {
+            "median_ms": median_ms,
+            "across_trial_median_ms": median_ms,
+            "trial_medians_ms": list(trial_ms),
+            "trial_k1_medians_ms": list(k1_ms),
+            "k1_median_ms": k1_med,
+        },
+    }
+    if bytes_match is not None:
+        case["unordered_digest_comparison"] = {
+            "bytes_match": bytes_match,
+            "scale_match": bytes_match,
+            "scale_ulp_diff": 0 if bytes_match else 2,
+        }
+    return case
+
+
+def _write_synthetic_snapshot(
+    root: Path,
+    *,
+    family: str,
+    cell_specs: list[tuple[str, int, int, dict[str, tuple[float, float]]]],
+    digest_override: dict[tuple[str, int, str], str] | None = None,
+) -> Path:
+    root.mkdir(parents=True, exist_ok=True)
+    all_cases: list[dict[str, Any]] = []
+    for input_key, count, bits, timings in cell_specs:
+        group: list[dict[str, Any]] = []
+        base_digest = f"sha256-{input_key}-{bits}"
+        for path in PUBLICATION_PATHS:
+            wall_ms, k1_ms = timings[path.label]
+            digest = (
+                digest_override.get((input_key, bits, path.label), base_digest)
+                if digest_override
+                else base_digest
+            )
+            if path.is_unordered:
+                digest = f"unord-{base_digest}"
+            group.append(
+                _make_case(
+                    input_key=input_key,
+                    count=count,
+                    bits=bits,
+                    path_label=path.label,
+                    backend=path.backend,
+                    boundary=path.boundary,
+                    policy=path.policy,
+                    trial_ms=[wall_ms] * 22,
+                    k1_ms=[k1_ms] * 22,
+                    digest=digest,
+                    input_family=family,
+                    bytes_match=False if path.is_unordered else None,
+                )
+            )
+        compare_case_group(group, PUBLICATION_PATHS)
+        all_cases.extend(group)
+
+    case_ids: list[str] = []
+    for case in all_cases:
+        stem = f"case_{case['case_id']}"
+        (root / f"{stem}.json").write_text(json.dumps(case), encoding="utf-8")
+        case_ids.append(stem)
+
+    manifest = {
+        "schema_version": "2.1",
+        "git_provenance": {"code_revision_short": "a1d2ecd"},
+        "matrix_parameters": {"input_family": family},
+        "all_cases_passed": True,
+        "cases": case_ids,
+    }
+    (root / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    return root
+
+
+def _timings(
+    *,
+    avx2_ms: float,
+    avx2_k1_ms: float,
+    avx2_unord_ms: float,
+    avx2_unord_k1_ms: float,
+    cuda_res_ms: float,
+    cuda_res_k1_ms: float,
+    cuda_unord_ms: float,
+    cuda_unord_k1_ms: float,
+    cuda_gpu_ms: float,
+    cuda_host_ms: float,
+) -> dict[str, tuple[float, float]]:
+    return {
+        "cpu-comparator": (avx2_ms * 4.0, avx2_k1_ms * 4.0),
+        "cpu-avx2-optimized": (avx2_ms, avx2_k1_ms),
+        "cpu-avx2-unordered": (avx2_unord_ms, avx2_unord_k1_ms),
+        "cpu-avx2-gpu-origin": (avx2_ms + 2.0, avx2_k1_ms),
+        "cpu-avx2-gpu-origin-pinned": (avx2_ms + 1.5, avx2_k1_ms),
+        "cuda-resident": (cuda_res_ms, cuda_res_k1_ms),
+        "cuda-resident-unordered": (cuda_unord_ms, cuda_unord_k1_ms),
+        "cuda-gpu-origin": (cuda_gpu_ms, cuda_res_k1_ms),
+        "cuda-gpu-origin-pinned": (cuda_gpu_ms, cuda_res_k1_ms),
+        "cuda-host-origin": (cuda_host_ms, cuda_res_k1_ms),
+        "cuda-host-origin-pinned": (cuda_host_ms, cuda_res_k1_ms),
+    }
+
+
+def test_replicated_analysis_wires_c1_c2_c3_and_crossovers(tmp_path: Path) -> None:
+    small_r1 = _timings(
+        avx2_ms=1.0,
+        avx2_k1_ms=0.20,
+        avx2_unord_ms=1.0,
+        avx2_unord_k1_ms=0.20,
+        cuda_res_ms=2.0,  # slower than AVX2 (1.0)
+        cuda_res_k1_ms=0.30,
+        cuda_unord_ms=1.8,  # fixed/unord = 1.11 -> overhead
+        cuda_unord_k1_ms=0.20,  # k1 fixed/unord = 1.50 -> overhead
+        cuda_gpu_ms=5.0,  # slower than AVX2 gpu-origin (3.0)
+        cuda_host_ms=6.0,  # slower than AVX2 (1.0)
+    )
+    large_r1 = _timings(
+        avx2_ms=10.0,
+        avx2_k1_ms=2.0,
+        avx2_unord_ms=10.0,
+        avx2_unord_k1_ms=2.0,
+        cuda_res_ms=1.0,  # faster than AVX2 (10.0)
+        cuda_res_k1_ms=0.20,
+        cuda_unord_ms=1.0,  # negligible
+        cuda_unord_k1_ms=0.20,
+        cuda_gpu_ms=2.0,  # faster than AVX2 gpu-origin (12.0)
+        cuda_host_ms=3.0,  # faster than AVX2 (10.0)
+    )
+    # Run 2 flips cuda-gpu-origin-pinned at 1024 to faster (2.1 < avx2-gpu-origin-pinned 2.5,
+    # keeping 2.0 <= 2.1 <= 6.0 so no boundary inversion), causing unstable,
+    # and drifts cuda-resident at 4096 by > 10% while keeping verdict faster.
+    small_r2 = dict(small_r1)
+    small_r2["cuda-gpu-origin-pinned"] = (2.1, 0.30)
+    large_r2 = dict(large_r1)
+    large_r2["cuda-resident"] = (1.25, 0.20)  # 25% drift -> magnitude_drift=True, still faster
+
+    r1 = _write_synthetic_snapshot(
+        tmp_path / "run1",
+        family="dense",
+        cell_specs=[
+            ("n1024", 1024, 8, small_r1),
+            ("n4096", 4096, 8, large_r1),
+        ],
+    )
+    r2 = _write_synthetic_snapshot(
+        tmp_path / "run2",
+        family="dense",
+        cell_specs=[
+            ("n1024", 1024, 8, small_r2),
+            ("n4096", 4096, 8, large_r2),
+        ],
+    )
+
+    out = write_analysis(r1, r2, tmp_path / "out")
+    analysis = out["analysis"]
+    assert analysis["replicated"] is True
+    assert analysis["c1"]["all_matched"] is True
+    assert analysis["c1"]["matched_cells"] == 2
+
+    # C2 GPU at 1024: overhead in both runs, bytes_match=False.
+    c2_gpu_small = next(
+        row for row in analysis["c2"]["cells"] if row["count"] == 1024 and row["side"] == "gpu"
+    )
+    assert c2_gpu_small["end_to_end"]["verdict"] == "overhead"
+    assert c2_gpu_small["k1"]["verdict"] == "overhead"
+    assert c2_gpu_small["run1_bytes_match"] is False
+
+    # C3 crossovers: cuda-resident is bracketed [1024, 4096];
+    # cuda-gpu-origin-pinned is unstable at 1024 and faster at 4096 -> below_threshold.
+    assert analysis["c3"]["crossovers"]["cuda-resident:8"]["status"] == "bracketed"
+    assert analysis["c3"]["crossovers"]["cuda-resident:8"]["interval"] == [1024, 4096]
+    assert analysis["c3"]["crossovers"]["cuda-gpu-origin-pinned:8"]["status"] == "below_threshold"
+
+    # Magnitude drift flagged on cuda-resident at 4096.
+    res_large = next(
+        row
+        for row in analysis["c3"]["cells"]
+        if row["count"] == 4096 and row["path"] == "cuda-resident"
+    )
+    assert res_large["verdict"] == "faster"
+    assert res_large["magnitude_drift"] is True
+
+    # CLI entrypoint writes both files.
+    cli_out = tmp_path / "cli-out"
+    assert main([str(r1), "--run2", str(r2), "--output-dir", str(cli_out)]) == 0
+    assert (cli_out / "analysis.json").is_file()
+    assert (cli_out / "analysis.md").is_file()
+
+
+def test_single_run_unreplicated_model_and_c1_mismatch(tmp_path: Path) -> None:
+    t = _timings(
+        avx2_ms=10.0,
+        avx2_k1_ms=2.0,
+        avx2_unord_ms=10.0,
+        avx2_unord_k1_ms=2.0,
+        cuda_res_ms=2.0,
+        cuda_res_k1_ms=0.2,
+        cuda_unord_ms=2.0,
+        cuda_unord_k1_ms=0.2,
+        cuda_gpu_ms=3.0,
+        cuda_host_ms=4.0,
+    )
+    r1 = _write_synthetic_snapshot(
+        tmp_path / "model-r1",
+        family="model",
+        cell_specs=[("layer1_conv1", 9408, 8, t)],
+        digest_override={("layer1_conv1", 8, "cuda-resident"): "sha256-mismatch"},
+    )
+    analysis = analyze_snapshots(r1)
+    assert analysis["replicated"] is False
+    assert analysis["observation_mode"] == "unreplicated_single_run"
+    assert analysis["c1"]["all_matched"] is False
+    assert len(analysis["c1"]["mismatches"]) == 1
+    assert analysis["c3"]["crossovers"] == {}
+    assert analysis["c3"]["model_summary"]["cuda-resident:8"]["faster"] == 1
+    assert len(analysis["c3"]["scalar_comparator"]) == 1
+    assert analysis["c3"]["scalar_comparator"][0]["run1_avx2_vs_scalar"] == pytest.approx(4.0)
