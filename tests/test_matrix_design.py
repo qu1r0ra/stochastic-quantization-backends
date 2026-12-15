@@ -3,7 +3,9 @@ import itertools
 import pytest
 from _bench_test_support import READY_FACTS, ROOT
 
+from stoquant.cli import parse_args
 from stoquant.design import (
+    PUBLICATION_PATHS,
     DEFAULT_TRIALS,
     BenchPath,
     build_paths,
@@ -23,7 +25,7 @@ def test_trial_orders_cover_every_permutation_once():
         assert sorted(order[position] for order in orders) == sorted([0, 1, 2] * 2)
 
 
-def test_default_paths_are_the_pcsc_paths():
+def test_two_backend_default_paths():
     assert [path.label for path in build_paths(["cpu", "cuda"])] == [
         "cpu-comparator",
         "cuda-resident",
@@ -113,3 +115,24 @@ def test_extension_rejects_bad_trials_before_touching_disk(tmp_path):
             readiness_facts=READY_FACTS,
         )
     assert not (tmp_path / "out").exists()
+
+
+def test_default_cli_selects_the_publication_matrix_with_22_balanced_trials():
+    args = parse_args([])
+    paths = build_paths(
+        args.backends,
+        args.boundaries,
+        args.transfer_policies,
+        include_unordered=not args.no_unordered,
+    )
+    assert paths == list(PUBLICATION_PATHS)
+    assert len(paths) == 11
+    assert args.trials == 22
+    assert trial_orders(paths, args.trials) == williams_rows(11)
+
+
+def test_cpu_only_cli_keeps_a_valid_path_selection():
+    args = parse_args(["--backends", "cpu"])
+    assert args.boundaries == []
+    assert args.transfer_policies == ["pageable"]
+    assert [path.label for path in build_paths(args.backends)] == ["cpu-comparator"]

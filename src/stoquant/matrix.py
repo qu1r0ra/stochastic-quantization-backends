@@ -18,6 +18,7 @@ from stoquant.design import (
     MAX_CPU_THREADS,
     TRANSFER_POLICIES,
     build_paths,
+    resolve_path_selection,
     trial_orders,
 )
 from stoquant.host import (
@@ -55,7 +56,7 @@ def run_benchmark_matrix(
     output_dir: Path | None = None,
     counts: Sequence[int] = DEFAULT_COUNTS,
     bit_widths: Sequence[int] = DEFAULT_BITS,
-    backends: Sequence[str] = ("cpu", "cuda"),
+    backends: Sequence[str] = ("cpu", "cpu-avx2", "cuda"),
     warmups: int = DEFAULT_WARMUPS,
     reps: int = DEFAULT_REPS,
     trials: int = DEFAULT_TRIALS,
@@ -70,8 +71,8 @@ def run_benchmark_matrix(
     pilot: bool = False,
     readiness_facts: dict[str, Any] | None = None,
     ignore_readiness: bool = False,
-    boundaries: Sequence[str] = (),
-    transfer_policies: Sequence[str] = ("pageable",),
+    boundaries: Sequence[str] | None = None,
+    transfer_policies: Sequence[str] | None = None,
     input_family: str = "dense",
     model_tensors: str | None = None,
     model_limit: int | None = None,
@@ -100,6 +101,9 @@ def run_benchmark_matrix(
         raise ValueError("trials must be at least 1")
     if "cpu" not in backends:
         raise ValueError("the CPU comparator is required; include 'cpu' in backends")
+    boundaries, transfer_policies = resolve_path_selection(
+        backends, boundaries, transfer_policies
+    )
     # Reject a bad path selection or trial count before touching the machine or disk.
     paths = build_paths(
         backends, boundaries, transfer_policies, include_unordered=include_unordered
