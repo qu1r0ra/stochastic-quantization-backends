@@ -180,7 +180,8 @@ int main(void) {
     }
   }
 
-  /* Layer 3 (course subset): fixed 1024-element input over 4096 fixed seeds */
+  /* Layer 3 (1024-element subset): fixed 1024-element input over 4096 fixed
+   * seeds */
   {
     const size_t l3_n = 1024;
     const size_t l3_t = 4096;

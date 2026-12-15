@@ -168,7 +168,7 @@ def model_tensor_values(tensor: ModelTensor, seed: int = DEFAULT_INPUT_SEED) -> 
 
 
 def course_vector() -> tuple[np.ndarray, float]:
-    """The Layer 3 course-subset vector of 1,024 elements and its design scale 2.0.
+    """The Layer 3 1,024-element subset vector and its design scale 2.0.
 
     It holds signed zeros, the exact points +/-scale, fractions k/7 and k/127 of
     the scale on both signs, and a linear ramp inside +/-1.95.

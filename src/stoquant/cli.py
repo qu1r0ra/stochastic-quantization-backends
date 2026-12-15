@@ -157,7 +157,7 @@ def main(argv: list[str] | None = None, prog: str | None = None) -> None:
         "--course",
         action="store_true",
         help=(
-            "The course report's grid: nine sizes from 2^10 to 2^22 at 4 and 8 bits; "
+            "Compact nine-size grid from 2^10 to 2^22 at 4 and 8 bits; "
             "cannot be combined with --counts or --bits"
         ),
     )

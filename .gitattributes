@@ -1,20 +1,3 @@
 * text=auto eol=lf
 tests/golden/** text eol=lf
 results/**/report.md text eol=lf
-# Preserve the publication run's raw CSV and compiler-report bytes.
-results/2026-10-03-ec31947-*-full-detached/*.csv -text whitespace=cr-at-eol
-results/2026-10-03-ec31947-*-full-detached/*.txt -text whitespace=cr-at-eol
-results/2026-10-05-46c1294-*-strict-rerun/*.csv -text whitespace=cr-at-eol
-results/2026-10-05-46c1294-*-strict-rerun/*.txt -text whitespace=cr-at-eol
-results/2026-10-29-b2f6b09/*.csv -text whitespace=cr-at-eol
-results/2026-10-29-b2f6b09/*.txt -text whitespace=cr-at-eol
-results/2026-11-16-b3b3e8a/*.csv -text whitespace=cr-at-eol
-results/2026-11-16-b3b3e8a/*.txt -text whitespace=cr-at-eol
-results/2026-11-16-4f1ae10/*.csv -text whitespace=cr-at-eol
-results/2026-11-16-4f1ae10/*.txt -text whitespace=cr-at-eol
-# Preserve the nine-size course snapshot's raw CSV and compiler-report bytes.
-results/2026-11-17-3feab89/*.csv -text whitespace=cr-at-eol
-results/2026-11-17-3feab89/*.txt -text whitespace=cr-at-eol
-# Preserve the nine-size replicate snapshot's raw CSV and compiler-report bytes.
-results/2026-11-17-fbeede0/*.csv -text whitespace=cr-at-eol
-results/2026-11-17-fbeede0/*.txt -text whitespace=cr-at-eol
