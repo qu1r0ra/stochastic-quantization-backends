@@ -15,9 +15,11 @@ from typing import Any
 
 from stoquant.provenance import collect_git_provenance, query_gpu_state
 
-# Core-0 exclusion was specific to a retired desktop host; neither benchmark platform
-# excludes logical CPUs 0 and 1.
+# The driver excludes no logical CPU by default. The desktop pilot excludes
+# physical core 0 (logical CPUs 0 and 1), and its selected mask passes to
+# bench-matrix as --affinity-mask.
 EXCLUDED_LOGICAL_CPUS: tuple[int, ...] = ()
+DESKTOP_EXCLUDED_LOGICAL_CPUS: tuple[int, ...] = (0, 1)
 
 # Evidence runs require at least 4 GiB of available physical memory.
 MIN_AVAILABLE_PHYSICAL_BYTES = 4 * 1024**3
@@ -520,7 +522,7 @@ def benchmark_process_affinity(
     affinity_mask: str | int | None = None,
     pci_bus_id: str | None = None,
 ) -> Iterator[dict[str, Any]]:
-    """Apply explicit affinity or Linux GPU-local NUMA affinity; never excludes core 0.
+    """Apply explicit affinity or Linux GPU-local NUMA affinity; excludes no CPU by default.
 
     No mask, or 'default', on Linux with a PCI bus id selects the GPU-local NUMA mask.
     """
