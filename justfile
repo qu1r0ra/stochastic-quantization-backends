@@ -236,7 +236,7 @@ test-cuda: build-cuda build-cuda-fault build-cuda-api-test build-stream-probe
 figures snapshot *args:
     uv run python -m stoquant figures "{{snapshot}}" {{args}}
 
-# Build the CUDA-enabled tool and run the full course benchmark matrix
+# Build the CUDA-enabled tool and run the full benchmark matrix
 [windows]
 bench-matrix *args: build-cuda build-stream-probe
     uv run python -m stoquant.notify -- python -m stoquant bench-matrix {{args}}

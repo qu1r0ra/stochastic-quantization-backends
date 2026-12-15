@@ -2,26 +2,18 @@
 
 Status: accepted protocol; executable benchmark implemented. Superseded snapshot folders were removed from the working tree; their contents remain in Git history at the revisions that produced them.
 
-**Naming note.** The revisions below were fixed before the code was renamed to `stoquant`, and their text keeps the names they were fixed with. Read each old name as its current name from this table; every rule the text states is unchanged.
-
-| Name in the protocol text | Current name |
-| --- | --- |
-| `mco2` binary, process and subcommands (`mco2 bench`, `mco2 compress`, `mco2 --threads`) | `stoquant` (`build/stoquant`) |
-| `benchmark_driver.py` | `src/stoquant/matrix.py` (entry point), split across `provenance`, `inputs`, `vectorization`, `host` (readiness), `design`, `runner`, `correctness`, `stats` and `oracle` |
-| `bench_report.py` | `src/stoquant/report.py` |
-
 The benchmark must expose the cost of normalization, random-number generation, rounding, packing, and required transfers.
 Do not headline a CUDA speedup from Python interpreter overhead or from separately timed stages summed into a complete path.
 
-## Course scope
+## Initial baseline matrix
 
-The week-13 course submission requires the protocol below except these later extensions, which must not block course completion:
+The initial baseline matrix covered the protocol below, leaving these later extensions to separate sweeps:
 
 - The GPU-origin, host-ready timing boundary.
 - The sparse input family and the synthetic collection shaped like reference-model tensors.
-- Crossover analysis (locating the element count where CUDA overtakes the comparator). The course run includes only a between-process stability check; the crossover study is the size sweep below.
+- Crossover analysis (locating the element count where CUDA overtakes the comparator). The initial matrix included only a between-process stability check; the crossover study is the size sweep below.
 
-The in-process benchmark driver is implemented in `src/stoquant/matrix.py` and can be reproduced with `just bench-matrix`. The historical course matrix result came from revision `59c8967`; its `summary.csv` is the source for every figure reported here. In that snapshot, `claim_supported` holds for these cases only (speedup vs the C comparator as pooled-median point estimate [trial-median range]):
+The in-process benchmark driver is implemented in `src/stoquant/matrix.py` and can be reproduced with `just bench-matrix`. The initial baseline matrix result came from revision `59c8967`; its `summary.csv` is the source for every figure reported here. In that snapshot, `claim_supported` holds for these cases only (speedup vs the C comparator as pooled-median point estimate [trial-median range]):
 
 | Elements | Bits | CUDA boundary | Speedup |
 | --- | --- | --- | --- |
@@ -37,12 +29,12 @@ Every other case supports no claim: its verdict is inconclusive, or the case or 
 
 Known limitations: case order is fixed by element count, smallest first, and path order is balanced only within a case, so GPU clock ramp-up from idle (recorded as P8 at the start of this run) falls on the smallest cases. The claim rule flags such cases as unstable rather than reporting them. An earlier six-trial run at revision `8622430` was discarded because its vectorization report failed to compile. Under the same thresholds, its claim set differed at the margins: 2^22 4-bit was unsupported because its comparator was unstable, 2^18 8-bit host-origin was unsupported, and 2^10 8-bit resident was not a supported slowdown. Cases near the thresholds should therefore be read as marginal. The size sweep's run 1 (below) shows the resident path's between-process instability is not confined to small cases.
 
-## Size sweep (paper extension)
+## Size sweep
 
-This protocol was fixed before the sweep ran. The course snapshot above remains the course reference; the sweep is a separate snapshot.
+This protocol was fixed before the sweep ran. The initial baseline snapshot above remains the earlier reference; the sweep is a separate snapshot.
 
 - Grid: every power of two from `2^10` to `2^26` elements (17 sizes) at 4 and 8 bits, for the C comparator, CUDA resident, and CUDA host-origin paths. This is the driver default.
-- Per case: 10 warmups, 30 measured repetitions, 6 trials covering every path ordering, the same statistics, and the same claim rule. The rule is unchanged from the course run.
+- Per case: 10 warmups, 30 measured repetitions, 6 trials covering every path ordering, the same statistics, and the same claim rule. The rule is unchanged from the initial baseline run.
 - Case order: the 34 (size, bits) cases run in a random order drawn with `numpy.random.default_rng(612)`. The manifest records the seed and the order, and each case JSON records its `execution_index`. Path order within a case stays balanced across trials.
 - GPU warm-up: before the first timed process, the driver runs the resident path untimed on the largest input for 20 seconds. Before each case's timed processes, after its correctness gate, it runs the same work on that case's input for 3 seconds, so clocks recover after the gate and after long CPU processes of the previous case. The manifest records `nvidia-smi` state before and after the initial warm-up and after the last timed process; each case JSON records its state after its own warm-up.
 - Copy timing: the host-origin path records H2D and D2H times for every repetition with CUDA events. Each case also records the median of each stage, plus `other_ms`, the median of wall time minus the timed stages. The wall-clock total stays the headline measure. Stage times are diagnosis only, never summed into a path time.
@@ -55,7 +47,7 @@ The size-sweep run 1 snapshot at clean revision `674bd5b` has 102 cases, all pas
 
 - Crossover: not resolved for any path or bit width. No slowdown has claim support. The smallest supported faster sizes are `2^18` (host-origin, 4-bit), `2^20` (host-origin, 8-bit), and `2^26` (resident, both widths). Pooled-median point estimates cross 1× between `2^13` and `2^14` for 4-bit resident and between `2^14` and `2^15` for host-origin at both widths; 8-bit resident rises above 1× at `2^13`, dips below at `2^14`, and stays above from `2^15`. These point estimates support no claim.
 - Supported claims: resident at `2^26` only (257× 4-bit, 230× 8-bit). Host-origin at `2^18` 4-bit, `2^20` 8-bit, `2^23` 8-bit, and every case from `2^24` up (27–31×).
-- Resident instability: the resident path is unstable (spread ratio above 1.25) at 32 of 34 cells, with ratios of 2–7 below `2^22`. The slow trials inflate the summed K1+K2+K3 event times, not just the wall time, so the slowdown is on the device side. They are not clustered after any particular preceding path, and they persist from the first ten repetitions of the process to the last ten, so they are neither clock ramp-up within a process nor a carry-over from the comparator. This data does not identify the cause; contention on the display GPU under WDDM and per-process power-state behavior are candidates. The course snapshot showed the same pattern less often (resident kernel medians more than 1.5× the case minimum in 6 of 48 trials, against 79 of 204 here).
+- Resident instability: the resident path is unstable (spread ratio above 1.25) at 32 of 34 cells, with ratios of 2–7 below `2^22`. The slow trials inflate the summed K1+K2+K3 event times, not just the wall time, so the slowdown is on the device side. They are not clustered after any particular preceding path, and they persist from the first ten repetitions of the process to the last ten, so they are neither clock ramp-up within a process nor a carry-over from the comparator. This data does not identify the cause; contention on the display GPU under WDDM and per-process power-state behavior are candidates. The initial baseline snapshot showed the same pattern less often (resident kernel medians more than 1.5× the case minimum in 6 of 48 trials, against 79 of 204 here).
 - Stage shares: the scale step K1 is 62–79% of the resident stage time at every plotted size. For host-origin at `2^22` and above, H2D is 64–78% and D2H 10–20%.
 
 Known limitations of the sweep:
@@ -63,7 +55,7 @@ Known limitations of the sweep:
 - Resident between-process instability, above, limits claims to the top of the grid. The warm-ups set clocks before each case but do not hold them within or between the timed processes, and the `nvidia-smi` readings are instantaneous.
 - The comparator is also flagged unstable at 6 of 34 cells (`2^11` and `2^12` at 4-bit, `2^11`, `2^15`, `2^21` at 8-bit, and `2^22` at 4-bit), which removes claim support there regardless of the CUDA path.
 - Host transfers use pageable memory. Pinned buffers would shorten the H2D share that dominates host-origin time.
-- The comparator is scalar and single-threaded, as the course requires. Speedups against it overstate the gain over an optimized CPU implementation.
+- The comparator is scalar and single-threaded by design. Speedups against it overstate the gain over an optimized CPU implementation.
 - All results come from one RTX 5060 on Windows, which is also the display GPU.
 
 Run 1 stays the pre-registered result. A revised protocol that targets resident stability must be recorded before its own run and produces a separate snapshot.
@@ -265,7 +257,7 @@ This section adds paths to revision 3; it is not a new revision. The revision 3 
 - **Correctness.** Each path's benchmark record, under each boundary and policy, must be byte-identical to `stoquant compress` before timing.
 - **Evidence status.** Issue #20 adds tests and a tiny non-evidence matrix only. Extension sweeps feed the publication matrix of issue #25 and follow the pilot rule above.
 
-### Input families (paper extension)
+### Input families
 
 `--input-family dense|sparse|model` selects the inputs of a matrix run; the default is `dense`, and a dense run records the revision 3 case identifiers and input hashes. Every family uses the same correctness gate, statistics, and claim rules; `input_provenance` and the manifest's `inputs` record how each input was made.
 
@@ -275,7 +267,7 @@ This section adds paths to revision 3; it is not a new revision. The revision 3 
 - **Snapshots.** A non-pilot run of a non-dense family writes `results/<date>-<short_rev>-<family>/`. Summary rows carry `input_family` and `input_key`. `src/stoquant/report.py` keeps revision 3 rendering unchanged and uses a separate publication renderer for extension and non-dense cases.
 - **Model option guard.** `--model-tensors` and `--model-limit` are rejected with any other family.
 
-### AVX2 comparator (paper extension)
+### AVX2 comparator
 
 `--backends cpu cuda cpu-avx2` adds `cpu-avx2-optimized`, a multithreaded AVX2 build of the CPU compressor, timed on the comparator's host-host boundary. It answers how much of the CUDA speedup a tuned CPU recovers; it does not replace the baseline.
 
@@ -284,7 +276,7 @@ This section adds paths to revision 3; it is not a new revision. The revision 3 
 - **Correctness.** Its `compress` output and bench record must be byte-identical to the scalar comparator's before timing. `tests/test_quantizer_avx2.c` checks each stage against its scalar counterpart bit for bit across sizes, team sizes, zeros, subnormals, non-finite inputs, and extreme random words.
 - **Build flags.** Only `native/quantizer_avx2.c` is compiled with `/O2 /fp:precise /arch:AVX2 /openmp` (`-mavx2 -fopenmp -ffp-contract=off` elsewhere); the scalar comparator keeps `/fp:strict`. Neither setting contracts `a*b+c`. Each case records both as `build_flags.comparator_c` and `build_flags.avx2_c`.
 - **Vectorization.** `just vec-report` recompiles the AVX2 source with its build flags plus `/Qvec-report:2` and fails unless every loop tagged `/* avx2-hot */` is reported as vectorized and none of their inlined copies is reported as not vectorized. The tagged loops are the max|x| scan, the scale terms, the scale tree, the Philox counter setup and rounds, the threshold split and the code combine. The Philox word interleave, the 4-bit nibble pack, and the per-block bit reversal stay scalar, so the report does not show that the whole path is vector code. A run with the AVX2 path saves that report as `msvc_vectorization_report_avx2.txt`. On Linux the same command applies the same criteria to gcc `-fopt-info-vec-optimized -fopt-info-vec-missed` output and a run saves `gcc_vectorization_report_avx2.txt`; the verdicts are gcc's, not MSVC's, so the two reports show each compiler's own decisions, not identical code. gcc 12+ `-O2` skips four of the seven loops under its default `very-cheap` cost model, so the Linux AVX2 build adds `-fvect-cost-model=dynamic` (gcc 13.3: all seven vectorize; `-O3` would lose the Philox loop). That flag is Linux-only; the Windows flags and every Windows snapshot are unchanged.
-- **Linux limits.** Linux runs (the JupyterLab A100 hub) are a supplementary, descriptive replication. They differ from the Windows machine in OS, compiler (gcc vs MSVC), CPU and GPU together, so they support no OS-effect claim, and Windows results stay the primary evidence. The recorded replication is `results/2026-11-17-9446386-hub-a100`: the course grid with the four default paths (no `cpu-avx2`) from `main` at `9446386`, whose native sources are identical to the Windows replicate tree `5c4e64f`. The first run ran once, with the readiness gate enforced. A second identical run, `results/2026-11-17-9446386-hub-a100-r2`, repeated the grid at the same revision to measure run-to-run variance. All 72 verdicts match the first run, the same four cases stay `inconclusive` in both, and two claim-level flags swap (`8192|8|cuda-resident` and `65536|4|cuda-host-origin`). These swaps are recorded as run-to-run variance, not as a change in the Linux result.
+- **Linux limits.** Linux runs (the JupyterLab A100 hub) are a supplementary, descriptive replication. They differ from the Windows machine in OS, compiler (gcc vs MSVC), CPU and GPU together, so they support no OS-effect claim, and Windows results stay the primary evidence. The recorded replication is `results/2026-11-17-9446386-hub-a100`: the nine-size grid with the four default paths (no `cpu-avx2`) from `main` at `9446386`, whose native sources are identical to the Windows replicate tree `5c4e64f`. The first run ran once, with the readiness gate enforced. A second identical run, `results/2026-11-17-9446386-hub-a100-r2`, repeated the grid at the same revision to measure run-to-run variance. All 72 verdicts match the first run, the same four cases stay `inconclusive` in both, and two claim-level flags swap (`8192|8|cuda-resident` and `65536|4|cuda-host-origin`). These swaps are recorded as run-to-run variance, not as a change in the Linux result.
 - **Threads.** `stoquant --threads N` (1–256, `cpu-avx2` only) sets the team; the default is the processor count in the process affinity mask on Windows (the online count elsewhere, so the driver passes the affinity count as `--threads` on Linux), which the driver's pinning sets to every logical processor off physical core 0 (logical 0 and 1). Each run, case and bench line records the team size it ran, and the manifest records `cpu_avx2_threads`.
 - **Trial order.** Five paths need a Williams design of 10 orders, so the default 24 trials is rejected and the run must pass `--trials` explicitly.
 - **Threat.** All-core turbo and thermal limits make a multithreaded CPU time more sensitive to machine state than the single-thread comparator. The stability readings and pilot rule apply unchanged.
@@ -301,7 +293,7 @@ Before any K1 change, `just k1-baseline` freezes how far the reference K1 sits f
 - **Effective bandwidth.** The contract forces two full input reads, one for max|x| and one for the squared terms that divide by it, so K1 moves at least `8 * count` bytes. Effective bandwidth is that minimum over the pooled K1 median of the CUDA resident path.
 - **Regime.** An input of at least four times L2 is `dram`, one between L2 and four times L2 is `transitional`, and a smaller one is `l2-resident`. Near L2, part of K1's second read and of the probe's repeated scans can still hit L2, so fractions of peak and ceiling, and the headroom (K1 median over the ideal time at the ceiling), are reported only for `dram` cells. Other cells record K1's launch count (`4 + log2` of the padded block count); small cells are likely launch-bound, but the baseline does not measure a launch floor. On the RTX 5060 (24 MiB L2) only the 2^25 and larger counts are `dram`, so headroom and later K1 claims are scoped to them; the probe runs to 2^27 so its ceiling is not set at the edge of its range.
 - **Protocol.** Every matrix count at both bit widths, 12 processes per cell in a per-round shuffled order, each with the in-process warm-up of revision 2 and 30 repetitions, after a 20 s GPU warm-up. `compute_case_statistics` gives the pooled median, the between-process spread, and the `stable` flag of revision 3.
-- **Evidence status.** The baseline snapshot is `results/<date>-<short_rev>-k1-baseline/`, run from a clean merged tree. `summary.json` records both build recipes' commands and the SHA-256 of `mco2` and `stream_probe`; the tool stops if either dry-run fails. A K1 change is kept only if an A/B run on the same tree is supported as faster under the revision 3 claim rule.
+- **Evidence status.** The baseline snapshot is `results/<date>-<short_rev>-k1-baseline/`, run from a clean merged tree. `summary.json` records both build recipes' commands and the SHA-256 of `stoquant` and `stream_probe`; the tool stops if either dry-run fails. A K1 change is kept only if an A/B run on the same tree is supported as faster under the revision 3 claim rule.
 - **Baseline result.** The snapshot from clean revision `f665f6d` is the baseline result. The theoretical peak is 448.0 GB/s and the probe ceiling 429.5 GB/s, set at 2^27 elements. All four `dram` cells (2^25 and 2^26 at both bit widths) are `stable`; K1 reaches 159–166 GB/s there, 35.5–37.1% of peak and 37.0–38.7% of the ceiling, a headroom of 2.58–2.70. K1 is 62–66% of the resident path's median stage time in those cells. The GPU reported no active clock-event reason at the start or end of the run.
 - **Optimized variant.** `--k1 optimized` keeps the reference arithmetic and changes only its mapping. The max pass reads `float4` words grid-stride and reduces in registers with warp shuffles, leaving one partial per block instead of one per 256 elements. In the sum pass one warp builds each 256-leaf subtree: a lane sums its 8 contiguous leaves as a 3-level tree, and shuffles at offsets 1, 2, 4, 8, and 16 add the next 5 levels in the reference pairing. The levels above reduce 2048 inputs per block per launch instead of one level per launch. At 2^25 elements that is 6 launches instead of 21. Tests require byte-identical records to the reference across counts, bit widths, grids, and zero, subnormal, large, and non-finite inputs. Its speed and keep decision are the K1 A/B result below.
 
@@ -569,21 +561,21 @@ Dense and sparse share all 34 count/bit cells; the model collection matches dens
 
 Sparse inputs target 90% zeros; each report lists the realised fraction. Model tensors are synthetic values shaped like the 17 distinct reference-model tensors, not trained weights or a training workload. Separate family runs do not isolate input effects from session variability. Claims are limited to the recorded RTX 5060 system, affinity, compiler flags, implementations and memory boundaries. Stage-event medians are diagnostic and are never summed to form a complete-path timing.
 
-### Course grid (final course report, 2026-11-16)
+### Nine-size grid (2026-11-16)
 
-This rule was fixed and merged before its pilot and its sweeps ran. It adds a grid, not a revision. The revision 3 paths, 24 trials, 10 warm-ups, 30 measured repetitions, in-process warm-up, readiness gate, statistics, claim rules, thresholds, and seeds are unchanged.
+This rule was fixed and merged before its pilot and its sweeps ran. It adds a compact grid, not a revision. The revision 3 paths, 24 trials, 10 warm-ups, 30 measured repetitions, in-process warm-up, readiness gate, statistics, claim rules, thresholds, and seeds are unchanged.
 
-- **Reason.** The first final-report sweep (four sizes, `2^10`, `2^14`, `2^18`, `2^22`) could place each crossover only between `2^10` and `2^14`, a gap of sixteen times. Adding sizes narrows that gap, and the final report is stronger with a more complete size curve.
-- **Grid.** Nine sizes at 4 and 8 bits on the four revision 3 paths: `2^10`, `2^11`, `2^12`, `2^13`, `2^14`, `2^16`, `2^18`, `2^20`, `2^22`. That is 72 cases. Steps of one power cover the range where the first sweep found every crossover, and steps of two power cover growth to `2^22`. `--course` runs this grid; it cannot be combined with `--counts` or `--bits`. The grid stops at `2^22` as in the first course sweep.
+- **Reason.** An earlier four-size sweep (`2^10`, `2^14`, `2^18`, `2^22`) could place each crossover only between `2^10` and `2^14`, a gap of sixteen times. Adding intermediate sizes narrows that gap and gives a more complete size curve.
+- **Grid.** Nine sizes at 4 and 8 bits on the four revision 3 paths: `2^10`, `2^11`, `2^12`, `2^13`, `2^14`, `2^16`, `2^18`, `2^20`, `2^22`. That is 72 cases. Steps of one power cover the range where the earlier sweep found every crossover, and steps of two powers cover growth to `2^22`. The grid stops at `2^22` as in the earlier four-size sweep.
 - **Runs.** Two full sweeps. The first is the headline and the second is the replicate. Each runs from a clean committed revision with the readiness check enforced and no override. The second runs at the revision that commits the first's snapshot, so its code is identical. Both are reported, and neither is chosen after the results are seen.
-- **Replaced data.** The two four-size snapshots (`results/2026-11-16-b3b3e8a/` and `results/2026-11-16-4f1ae10/`) stay as recorded history. The final report cites only the nine-size snapshots.
+- **Replaced data.** The two four-size snapshots (`results/2026-11-16-b3b3e8a/` and `results/2026-11-16-4f1ae10/`) stay as recorded history.
 - **Pilot.** `--pilot` runs from the merged tree before the first sweep, at its four pilot sizes. The pilot rule above applies: after the pilot, only an outright bug may be fixed, with a regression test, and no parameter or threshold changes.
 - **Report.** `just figures <snapshot>` renders F1–F4 and `report.md` from each snapshot. F3 shows the stage shares at `2^14`, `2^18`, and `2^22`, the sizes of its fixed list that this grid contains. The crossover rule is unchanged and reads adjacent measured sizes, so a gap of one power or two powers is one step.
 
 ## Comparison backends
 
 - Build the compiled CPU and CUDA backends as one native executable: a C host driver and single-thread C comparator, with CUDA kernels reached through `extern "C"` launch functions. Use Python for the reference and analysis.
-- The course sequential/parallel comparison is the single-thread C comparator against CUDA. Record compiler vectorization settings and identify a scalar configuration for that comparison.
+- The baseline sequential-versus-parallel comparison pairs the single-thread C comparator against CUDA. Record compiler vectorization settings and identify a scalar configuration for that comparison.
 - The opt-in multithreaded AVX2 comparator (above) is an additional, descriptive CPU row; the scalar comparator stays the headline baseline.
 - The scalar comparator keeps two passes over the input that a fused implementation would drop. Its scale step scans the input for finiteness while it takes the maximum, and its encoder then scans it again for finiteness (`sq_validate_input`) and for the first nonzero element (which stops at that element). Both passes are inside the timed comparator interval, so the baseline is a little slower than a fused scalar loop and speedups against it are correspondingly a little larger. Neither is timed separately.
 - The scalar Python reference is the correctness oracle; its timings may appear as an additional row but never as the headline baseline. A vectorized Python implementation may be useful for comparison.
@@ -609,9 +601,9 @@ Timed CUDA repetitions do not copy or inspect the device status or the validatio
 ## Matrix
 
 - Main platform: the local RTX 5060, subject to fresh inventory and successful build verification.
-- Element counts: the nine-size course grid (`2^10` to `2^14` in steps of one power, then `2^16`, `2^18`, `2^20`, `2^22`) for the course report; the earlier course sweeps used `2^10`, `2^14`, `2^18`, and `2^22`; the size sweep covers every power of two to `2^26`.
+- Element counts: the full size sweep covers every power of two from `2^10` to `2^26` (17 sizes); compact nine-size (`2^10` to `2^14` in steps of one power, then `2^16`, `2^18`, `2^20`, `2^22`) and four-size (`2^10`, `2^14`, `2^18`, `2^22`) grids were also used in earlier sweeps.
 - Bit widths: 4 and 8.
-- Input families: dense centered values for the course run; sparse values and a pinned synthetic collection shaped like reference-model tensors, without training data, as the paper extension above.
+- Input families: dense centered values (default), sparse values, and a pinned synthetic collection shaped like reference-model tensors without training data.
 - Use 10 warmups and at least 30 measured repetitions per case.
 - Report median and interquartile range.
 - Run each path as a separate process in several trials with balanced path order (default 24 trials, every ordering of the four paths once; a Williams design for the extension's larger path sets), and report each case's per-trial medians and spread ratio. Within-process IQR understates run-to-run variation, especially for sub-millisecond GPU paths dominated by launch and synchronization latency.

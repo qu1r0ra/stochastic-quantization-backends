@@ -29,7 +29,7 @@ PILOT_PROFILE = SweepProfile(
     bit_widths=DEFAULT_BITS,
 )
 
-# The course report's grid: powers of two from 2^10 to 2^14, then every second power
+# Compact nine-size grid: powers of two from 2^10 to 2^14, then every second power
 # to 2^22, so the small-size crossover is bracketed by adjacent measured sizes.
 COURSE_PROFILE = SweepProfile(
     name="course",

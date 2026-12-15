@@ -2,7 +2,7 @@
 
 Orchestrates input generation, per-case correctness gating, timed benchmark
 runs, provenance collection, statistical summary computation, and snapshot
-creation as specified by the course technical contract and benchmark protocol.
+creation as specified by the technical contract and benchmark protocol.
 """
 
 from __future__ import annotations

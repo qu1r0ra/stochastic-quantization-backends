@@ -1,4 +1,4 @@
-"""Independent NumPy oracle for the course CPU quantization pipeline."""
+"""Independent NumPy oracle for the CPU quantization pipeline."""
 
 from __future__ import annotations
 
