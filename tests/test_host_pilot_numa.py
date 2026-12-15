@@ -86,3 +86,29 @@ def test_hub_pilot_records_numa_and_omp_provenance(monkeypatch, tmp_path):
     assert result["pci_bus_id"] == "0000:01:00.0"
     assert result["numa_info"] == {"node": 1}
     assert result["omp_env"] == {"OMP_PLACES": "cores"}
+
+
+def test_desktop_pilot_masks_exclude_physical_core_0(monkeypatch, tmp_path):
+    _stub_pilot(monkeypatch)
+
+    @contextlib.contextmanager
+    def fake_affinity(*, affinity_mask=None, pci_bus_id=None):
+        assert pci_bus_id is None
+        yield {"mask": 0xFFF}
+
+    seen = {}
+
+    def fake_candidates(binary, mask_specs, base_threads, **_k):
+        seen["masks"] = dict(mask_specs)
+        seen["threads"] = tuple(base_threads)
+        return [{"threads": 6, "mask_name": "off-core-0", "median_ms": 1.0}]
+
+    monkeypatch.setattr(pilot, "benchmark_process_affinity", fake_affinity)
+    monkeypatch.setattr(pilot, "_run_candidates", fake_candidates)
+
+    result = pilot.run_thread_pilot(root=tmp_path, platform_kind="desktop", trials=1, reps=1)
+
+    assert seen["masks"] == {"off-core-0": 0xFFC, "even-off-core-0": 0x554}
+    assert seen["threads"] == (4, 5, 6, 8, 10)
+    assert result["platform"] == "desktop"
+    assert result["selected"]["mask_name"] == "off-core-0"

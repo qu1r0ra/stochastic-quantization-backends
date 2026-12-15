@@ -15,6 +15,8 @@ import numpy as np
 
 from stoquant import layout
 from stoquant.host import (
+    DESKTOP_EXCLUDED_LOGICAL_CPUS,
+    affinity_mask_excluding,
     benchmark_process_affinity,
     parse_affinity_mask,
     process_affinity,
@@ -33,7 +35,14 @@ PILOT_BITS = 8
 PILOT_TRIALS = 5
 PILOT_REPS = 30
 TIE_TOLERANCE = 0.01
-MASK_PRIORITY = {"default": 0, "even-logical-cpus": 1, "p-core": 2}
+MASK_PRIORITY = {
+    "default": 0,
+    "off-core-0": 0,
+    "even-logical-cpus": 1,
+    "even-off-core-0": 1,
+    "p-core": 2,
+}
+PLATFORM_KINDS = ("desktop", "laptop", "hub")
 
 
 def select_best_candidate(candidates: Sequence[dict[str, Any]]) -> dict[str, Any]:
@@ -68,8 +77,8 @@ def run_thread_pilot(
 ) -> dict[str, Any]:
     git_prov = collect_git_provenance(root)
     binary = find_binary(root, require_cuda=False, git_prov=git_prov).path
-    if platform_kind not in ("laptop", "hub"):
-        raise ValueError(f"unknown platform {platform_kind!r}; choose 'laptop' or 'hub'")
+    if platform_kind not in PLATFORM_KINDS:
+        raise ValueError(f"unknown platform {platform_kind!r}; choose from {PLATFORM_KINDS}")
 
     pci_bus_id: str | None = None
     if platform_kind == "hub":
@@ -96,6 +105,14 @@ def run_thread_pilot(
             )
             if p_core_mask is not None:
                 mask_specs.append(("p-core", parse_affinity_mask(p_core_mask, inherited_mask)))
+        elif platform_kind == "desktop":
+            # Physical core 0 measured about 30% slower for launch-bound processes.
+            off_core_0 = affinity_mask_excluding(DESKTOP_EXCLUDED_LOGICAL_CPUS, inherited_mask)
+            base_threads = (4, 5, 6, 8, 10)
+            mask_specs.append(("off-core-0", off_core_0))
+            mask_specs.append(
+                ("even-off-core-0", parse_affinity_mask("even-logical-cpus", off_core_0))
+            )
         else:
             c_local = _cpu_count(inherited_mask)
             base_threads = tuple(sorted({min(t, c_local) for t in (8, 16, 32, c_local) if t >= 1}))
@@ -174,7 +191,7 @@ def main(argv: list[str] | None = None, prog: str | None = None) -> int:
     parser = argparse.ArgumentParser(prog=prog, description="Run AVX2 thread-placement pilot")
     parser.add_argument(
         "--platform",
-        choices=("laptop", "hub"),
+        choices=PLATFORM_KINDS,
         default="laptop" if os.name == "nt" else "hub",
     )
     parser.add_argument("--p-core-mask", type=str, default=None)
