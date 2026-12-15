@@ -5,8 +5,8 @@ from _bench_test_support import READY_FACTS, ROOT
 
 from stoquant.cli import parse_args
 from stoquant.design import (
-    PUBLICATION_PATHS,
     DEFAULT_TRIALS,
+    PUBLICATION_PATHS,
     BenchPath,
     build_paths,
     trial_design,

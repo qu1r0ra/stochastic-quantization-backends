@@ -777,7 +777,9 @@ def write_case_outputs(
             for source in ("baseline", "verdict", "direction_supported"):
                 if source in stats:
                     row[source] = (
-                        csv_flag(stats[source]) if source == "direction_supported" else stats[source]
+                        csv_flag(stats[source])
+                        if source == "direction_supported"
+                        else stats[source]
                     )
         rows.append(row)
     return rows
@@ -903,8 +905,7 @@ def write_manifest(
             "quantile_method": f"numpy.percentile(method='{QUANTILE_METHOD}')",
             "numpy_version": np.__version__,
             "speedup_point": (
-                "paired geometric mean exp(mean(log(baseline_t / candidate_t))) over trial "
-                "medians"
+                "paired geometric mean exp(mean(log(baseline_t / candidate_t))) over trial medians"
             ),
             "speedup_range": (
                 "[baseline min trial median / candidate max trial median, "

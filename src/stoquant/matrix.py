@@ -101,9 +101,7 @@ def run_benchmark_matrix(
         raise ValueError("trials must be at least 1")
     if "cpu" not in backends:
         raise ValueError("the CPU comparator is required; include 'cpu' in backends")
-    boundaries, transfer_policies = resolve_path_selection(
-        backends, boundaries, transfer_policies
-    )
+    boundaries, transfer_policies = resolve_path_selection(backends, boundaries, transfer_policies)
     # Reject a bad path selection or trial count before touching the machine or disk.
     paths = build_paths(
         backends, boundaries, transfer_policies, include_unordered=include_unordered
