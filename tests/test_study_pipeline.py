@@ -512,3 +512,32 @@ def test_cuda_unordered_avx2_gpu_origin_and_identity_digests(tmp_path: Path) -> 
     assert digests["all_matched"] is True
     assert len(digests["entries"]) == 8
     assert len(digests["entries"][0]["digests"]) == 7  # cpu, cpu-avx2, 5 CUDA geometries
+
+
+def _digest_case(digests: list[str]) -> dict:
+    runs = [
+        {
+            "repetition_invocation_ids": [0],
+            "warmup_invocation_ids": [0],
+            "samples_ms": [1.0, 1.1, 0.9],
+            "record_sha256": digest,
+        }
+        for digest in digests
+    ]
+    return {"case_id": "case", "correctness": {"status": "passed"}, "trial_runs": runs}
+
+
+def test_record_digest_must_match_across_trials_and_deterministic_paths():
+    from stoquant.sweep import compute_case_group_statistics
+
+    paths = [COMPARATOR, AVX2_COMPARATOR]
+    same = [_digest_case(["a" * 64, "a" * 64]), _digest_case(["a" * 64, "a" * 64])]
+    compute_case_group_statistics(same, paths)
+
+    across_trials = [_digest_case(["a" * 64, "b" * 64]), _digest_case(["a" * 64, "a" * 64])]
+    with pytest.raises(RuntimeError, match="differs between trials"):
+        compute_case_group_statistics(across_trials, paths)
+
+    across_paths = [_digest_case(["a" * 64] * 2), _digest_case(["b" * 64] * 2)]
+    with pytest.raises(RuntimeError, match="differs across deterministic paths"):
+        compute_case_group_statistics(across_paths, paths)

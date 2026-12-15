@@ -668,6 +668,8 @@ def compute_case_group_statistics(cases: list[dict[str, Any]], paths: Sequence[B
         case["repetition_invocation_ids"] = first["repetition_invocation_ids"]
         case["warmup_invocation_ids"] = first["warmup_invocation_ids"]
         if "record_sha256" in first:
+            if any(run.get("record_sha256") != first["record_sha256"] for run in runs):
+                raise RuntimeError(f"{case['case_id']}: record_sha256 differs between trials")
             case["record_sha256"] = first["record_sha256"]
         if "scale_bits_hex" in first:
             case["scale_bits_hex"] = first["scale_bits_hex"]
@@ -677,6 +679,18 @@ def compute_case_group_statistics(cases: list[dict[str, Any]], paths: Sequence[B
         stats.update(compute_trial_stage_medians(runs))
         case["statistics"] = stats
         case["stage_medians_ms"] = compute_stage_medians(runs)
+
+    deterministic_digests = {
+        path.label: case["record_sha256"]
+        for path, case in zip(paths, cases, strict=True)
+        if not path.is_unordered
+        and case["correctness"]["status"] == "passed"
+        and "record_sha256" in case
+    }
+    if len(set(deterministic_digests.values())) > 1:
+        raise RuntimeError(
+            f"record_sha256 differs across deterministic paths: {deterministic_digests}"
+        )
 
     # Record unordered vs fixed-order digest/scale comparison without writing .msq files.
     by_label = {path.label: case for path, case in zip(paths, cases, strict=True)}
