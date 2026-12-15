@@ -259,6 +259,7 @@ class Sweep:
                 tmp_dir=setup.temp_dir,
                 process=settings.bench_process,
                 k1=settings.k1,
+                threads=settings.threads,
             )
             cases = build_case_stubs(
                 setup,
