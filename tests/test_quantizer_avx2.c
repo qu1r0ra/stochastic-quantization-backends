@@ -1,5 +1,8 @@
 /* Differential test: every AVX2 stage against its scalar counterpart, bit for
  * bit. */
+#ifndef _WIN32
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include <float.h>
 #include <math.h>
 #include <stdint.h>
