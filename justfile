@@ -225,12 +225,12 @@ test-cpu-gcc-ubsan:
 [windows]
 test-cuda: build-cuda build-cuda-fault build-cuda-api-test build-stream-probe
     ./build/test_cuda_api.exe
-    $env:STOQUANT_TEST_CUDA = '1'; uv run --group dev pytest --require-cuda tests\test_cuda.py tests\test_matrix_driver.py tests\test_sweep_avx2.py
+    $env:STOQUANT_TEST_CUDA = '1'; uv run --group dev pytest --require-cuda tests\test_cuda.py tests\test_matrix_driver.py tests\test_sweep_avx2.py tests\test_study_pipeline.py
 
 [unix]
 test-cuda: build-cuda build-cuda-fault build-cuda-api-test build-stream-probe
     ./build/test_cuda_api
-    STOQUANT_TEST_CUDA=1 uv run --group dev pytest --require-cuda tests/test_cuda.py tests/test_matrix_driver.py tests/test_sweep_avx2.py
+    STOQUANT_TEST_CUDA=1 uv run --group dev pytest --require-cuda tests/test_cuda.py tests/test_matrix_driver.py tests/test_sweep_avx2.py tests/test_study_pipeline.py
 
 # Render F1-F4, T1 and the crossover report into a snapshot folder
 figures snapshot *args:

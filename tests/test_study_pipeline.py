@@ -1,4 +1,4 @@
-"""Unit and integration tests for the PCSC 2027 experiment pipeline (#156)."""
+"""Unit and integration tests for the study experiment pipeline."""
 
 from __future__ import annotations
 
@@ -389,12 +389,8 @@ def test_identity_digests_cpu_only() -> None:
     assert json.dumps(result)
 
 
+@pytest.mark.cuda
 def test_cuda_unordered_avx2_gpu_origin_and_identity_digests(tmp_path: Path) -> None:
-    import os
-
-    if os.environ.get("STOQUANT_TEST_CUDA") != "1":
-        pytest.skip("set STOQUANT_TEST_CUDA=1 to run CUDA pipeline tests")
-
     binary = find_binary(layout.ROOT, require_cuda=True).path
     vec = np.random.default_rng(2026).standard_normal(4096, dtype=np.float32)
     input_path = _write_f32(tmp_path / "in.f32", vec)
