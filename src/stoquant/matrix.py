@@ -22,9 +22,12 @@ from stoquant.design import (
     trial_orders,
 )
 from stoquant.host import (
+    AVX2_BACKENDS,
     MIN_AVAILABLE_PHYSICAL_BYTES,
+    BackendAffinityProcess,
     benchmark_process_affinity,
     check_readiness,
+    parse_affinity_mask,
     probe_readiness_facts,
 )
 from stoquant.inputs import DEFAULT_INPUT_SEED, INPUT_FAMILIES, select_model_tensors
@@ -79,6 +82,7 @@ def run_benchmark_matrix(
     k1: str = DEFAULT_K1,
     threads: int | None = None,
     affinity_mask: str | int | None = None,
+    avx2_affinity_mask: str | int | None = None,
     include_unordered: bool = True,
 ) -> Path:
     monitoring = parse_monitoring_config(root).manifest_metadata()
@@ -125,6 +129,14 @@ def run_benchmark_matrix(
         else benchmark_process_affinity()
     )
     with affinity_ctx as affinity:
+        avx2_mask: int | None = None
+        if avx2_affinity_mask is not None:
+            # Parse against the inherited mask: the AVX2 mask may include CPUs
+            # that --affinity-mask removes from the driver.
+            avx2_mask = parse_affinity_mask(avx2_affinity_mask, affinity["previous_mask"])
+            bench_process = BackendAffinityProcess(
+                bench_process, dict.fromkeys(AVX2_BACKENDS, avx2_mask)
+            )
         target_dir = output_dir or snapshot_path(
             root, git_prov["code_revision_short"], input_family, pilot=pilot
         )
@@ -175,6 +187,12 @@ def run_benchmark_matrix(
             "mask": hex(affinity["mask"]),
             "previous_mask": hex(affinity["previous_mask"]),
             "applied_to": "driver process before any benchmark or probe process; inherited",
+            "avx2_mask": hex(avx2_mask) if avx2_mask is not None else None,
+            "avx2_requested_affinity_mask": str(avx2_affinity_mask)
+            if avx2_affinity_mask is not None
+            else None,
+            "avx2_applied_to": "every cpu-avx2 and cpu-avx2-unordered process; "
+            "overrides mask for them",
         }
         snapshot = create_snapshot(target_dir, git_prov, allow_dirty=allow_dirty)
         registration = os.environ.get(ACTIVE_SNAPSHOT_REGISTRATION_ENV)
