@@ -88,7 +88,7 @@ def test_hub_pilot_records_numa_and_omp_provenance(monkeypatch, tmp_path):
     assert result["omp_env"] == {"OMP_PLACES": "cores"}
 
 
-def test_desktop_pilot_masks_exclude_physical_core_0(monkeypatch, tmp_path):
+def test_desktop_pilot_tests_full_and_off_core_0_masks(monkeypatch, tmp_path):
     _stub_pilot(monkeypatch)
 
     @contextlib.contextmanager
@@ -108,7 +108,44 @@ def test_desktop_pilot_masks_exclude_physical_core_0(monkeypatch, tmp_path):
 
     result = pilot.run_thread_pilot(root=tmp_path, platform_kind="desktop", trials=1, reps=1)
 
-    assert seen["masks"] == {"off-core-0": 0xFFC, "even-off-core-0": 0x554}
-    assert seen["threads"] == (4, 5, 6, 8, 10)
+    assert seen["masks"] == {
+        "default": 0xFFF,
+        "even-logical-cpus": 0x555,
+        "off-core-0": 0xFFC,
+        "even-off-core-0": 0x554,
+    }
+    assert seen["threads"] == (4, 5, 6, 8, 10, 12)
     assert result["platform"] == "desktop"
     assert result["selected"]["mask_name"] == "off-core-0"
+
+
+def test_excluded_cpus_derive_from_the_applied_mask():
+    assert host.excluded_cpus(0xFFF, 0xFFC) == [0, 1]
+    assert host.excluded_cpus(0xFFF, 0xFFF) == []
+
+
+def test_backend_affinity_process_masks_only_listed_backends(monkeypatch):
+    applied = []
+
+    @contextlib.contextmanager
+    def fake_affinity(mask):
+        applied.append(mask)
+        yield
+
+    class Inner:
+        def __init__(self):
+            self.calls = []
+
+        def run(self, argv, *, creationflags=0):
+            self.calls.append((list(argv), list(applied)))
+            return "ok"
+
+    monkeypatch.setattr(host, "process_affinity", fake_affinity)
+    inner = Inner()
+    wrapped = host.BackendAffinityProcess(inner, dict.fromkeys(host.AVX2_BACKENDS, 0xFFF))
+
+    assert wrapped.run(["bin", "bench", "--backend", "cpu-avx2"]) == "ok"
+    assert wrapped.run(["bin", "bench", "--backend", "cuda"]) == "ok"
+    assert wrapped.run(["bin", "bench", "--backend", "cpu-avx2-unordered"]) == "ok"
+    assert applied == [0xFFF, 0xFFF]
+    assert [masks for _, masks in inner.calls] == [[0xFFF], [0xFFF], [0xFFF, 0xFFF]]

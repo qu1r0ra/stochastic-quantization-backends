@@ -9,17 +9,20 @@ import math
 import os
 import re
 import subprocess
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from stoquant.provenance import collect_git_provenance, query_gpu_state
 
-# The driver excludes no logical CPU by default. The desktop pilot excludes
-# physical core 0 (logical CPUs 0 and 1), and its selected mask passes to
-# bench-matrix as --affinity-mask.
+# The driver excludes no logical CPU by default. On the desktop, bench-matrix
+# gets --affinity-mask without physical core 0 (logical CPUs 0 and 1) for the
+# driver, scalar and CUDA processes. AVX2 processes get the pilot-selected mask
+# through --avx2-affinity-mask.
 EXCLUDED_LOGICAL_CPUS: tuple[int, ...] = ()
 DESKTOP_EXCLUDED_LOGICAL_CPUS: tuple[int, ...] = (0, 1)
+AVX2_BACKENDS: tuple[str, ...] = ("cpu-avx2", "cpu-avx2-unordered")
 
 # Evidence runs require at least 4 GiB of available physical memory.
 MIN_AVAILABLE_PHYSICAL_BYTES = 4 * 1024**3
@@ -392,6 +395,12 @@ def _kernel32() -> Any:
     return kernel32
 
 
+def excluded_cpus(previous_mask: int, mask: int) -> list[int]:
+    """Logical CPUs in the previous mask that the applied mask leaves out."""
+    removed = previous_mask & ~mask
+    return [cpu for cpu in range(removed.bit_length()) if (removed >> cpu) & 1]
+
+
 def get_process_affinity() -> int:
     if os.name == "nt":
         kernel32 = _kernel32()
@@ -423,6 +432,33 @@ def process_affinity(mask: int) -> Iterator[None]:
         yield
     finally:
         set_process_affinity(previous)
+
+
+def _argv_backend(argv: Sequence[str]) -> str | None:
+    args = list(argv)
+    for index, arg in enumerate(args[:-1]):
+        if arg == "--backend":
+            return args[index + 1]
+    return None
+
+
+@dataclass(frozen=True)
+class BackendAffinityProcess:
+    """Start each process of a listed backend under that backend's affinity mask.
+
+    The child inherits the mask. A process of any other backend keeps the driver's mask.
+    """
+
+    inner: Any
+    backend_masks: Mapping[str, int]
+
+    def run(self, argv: Sequence[str], *, creationflags: int = 0) -> Any:
+        backend = _argv_backend(argv)
+        mask = self.backend_masks.get(backend) if backend is not None else None
+        if mask is None:
+            return self.inner.run(argv, creationflags=creationflags)
+        with process_affinity(mask):
+            return self.inner.run(argv, creationflags=creationflags)
 
 
 def parse_cpulist(text: str) -> set[int]:
@@ -547,7 +583,7 @@ def benchmark_process_affinity(
     try:
         with process_affinity(mask):
             yield {
-                "excluded_logical_cpus": EXCLUDED_LOGICAL_CPUS,
+                "excluded_logical_cpus": excluded_cpus(previous_mask, mask),
                 "mask": mask,
                 "previous_mask": previous_mask,
                 "requested_affinity_mask": str(affinity_mask)

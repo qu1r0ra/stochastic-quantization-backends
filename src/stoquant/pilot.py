@@ -107,8 +107,13 @@ def run_thread_pilot(
                 mask_specs.append(("p-core", parse_affinity_mask(p_core_mask, inherited_mask)))
         elif platform_kind == "desktop":
             # Physical core 0 measured about 30% slower for launch-bound processes.
+            # The pilot tests the full machine too, so AVX2 can keep all six cores.
             off_core_0 = affinity_mask_excluding(DESKTOP_EXCLUDED_LOGICAL_CPUS, inherited_mask)
-            base_threads = (4, 5, 6, 8, 10)
+            base_threads = (4, 5, 6, 8, 10, 12)
+            mask_specs.append(("default", inherited_mask))
+            mask_specs.append(
+                ("even-logical-cpus", parse_affinity_mask("even-logical-cpus", inherited_mask))
+            )
             mask_specs.append(("off-core-0", off_core_0))
             mask_specs.append(
                 ("even-off-core-0", parse_affinity_mask("even-logical-cpus", off_core_0))

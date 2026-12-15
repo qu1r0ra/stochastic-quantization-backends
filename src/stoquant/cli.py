@@ -120,7 +120,15 @@ def parse_args(argv: list[str] | None = None, prog: str | None = None) -> argpar
         "--affinity-mask",
         type=str,
         default=None,
-        help="Explicit process affinity mask (hex/int, 'default', or 'even-logical-cpus')",
+        help="Affinity mask for the driver and every process it starts "
+        "(hex/int, 'default', or 'even-logical-cpus')",
+    )
+    parser.add_argument(
+        "--avx2-affinity-mask",
+        type=str,
+        default=None,
+        help="Affinity mask for AVX2 processes only, parsed against the inherited mask; "
+        "overrides --affinity-mask for them",
     )
     parser.add_argument(
         "--no-unordered",
@@ -243,6 +251,7 @@ def main(argv: list[str] | None = None, prog: str | None = None) -> None:
             k1=args.k1,
             threads=args.threads,
             affinity_mask=args.affinity_mask,
+            avx2_affinity_mask=args.avx2_affinity_mask,
             include_unordered=not args.no_unordered,
         )
         manifest = read_manifest(snapshot_dir / "manifest.json")
