@@ -1,14 +1,17 @@
 #include "quantizer_cuda.h"
 #include "run_invocation.h"
 
+#include <cub/device/device_reduce.cuh>
 #include <cuda_runtime.h>
 
 #include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
 #include <limits>
 
 #define SQ_CUDA_REDUCTION_THREADS 256
@@ -527,8 +530,48 @@ struct sq_cuda_k1_workspace {
   uint32_t *invalid_partials;
   float *sums_a;
   float *sums_b;
+  void *cub_temp;
+  size_t cub_temp_bytes;
+  uint64_t element_count;
   uint64_t block_count;
   uint64_t padded_count;
+};
+
+struct ScaledSqIterator {
+  using iterator_category = std::random_access_iterator_tag;
+  using value_type = float;
+  using difference_type = ptrdiff_t;
+  using pointer = const float *;
+  using reference = float;
+
+  const float *values;
+  const float *device_scale;
+  const int *device_status;
+  ptrdiff_t offset;
+
+  __host__ __device__ float operator[](ptrdiff_t i) const {
+    if (*device_status != SQ_OK) {
+      return 0.0f;
+    }
+    const float max_abs = *device_scale;
+    if (max_abs == 0.0f) {
+      return 0.0f;
+    }
+    const float ratio = fabsf(values[offset + i]) / max_abs;
+    return ratio * ratio;
+  }
+  __host__ __device__ float operator*() const { return (*this)[0]; }
+  __host__ __device__ ScaledSqIterator operator+(ptrdiff_t n) const {
+    return {values, device_scale, device_status, offset + n};
+  }
+  __host__ __device__ ScaledSqIterator &operator+=(ptrdiff_t n) {
+    offset += n;
+    return *this;
+  }
+  __host__ __device__ ScaledSqIterator &operator++() {
+    ++offset;
+    return *this;
+  }
 };
 
 static int valid_launch_geometry(int block_size, int grid_size) {
@@ -546,6 +589,7 @@ static sq_status set_k1_workspace_geometry(sq_cuda_k1_workspace *workspace,
     return SQ_ERR_ARGUMENT;
   }
   if (count == 0) {
+    workspace->element_count = 0;
     workspace->block_count = 0;
     workspace->padded_count = 0;
     return SQ_OK;
@@ -561,12 +605,14 @@ static sq_status set_k1_workspace_geometry(sq_cuda_k1_workspace *workspace,
       padded_count > SIZE_MAX / sizeof(float)) {
     return SQ_ERR_COUNT;
   }
+  workspace->element_count = count;
   workspace->block_count = block_count;
   workspace->padded_count = padded_count;
   return SQ_OK;
 }
 
-static cudaError_t allocate_k1_workspace(sq_cuda_k1_workspace *workspace) {
+static cudaError_t allocate_k1_workspace(sq_cuda_k1_workspace *workspace,
+                                         int allocate_cub = 0) {
   cudaError_t error;
 
   SQ_CUDA_TRY(error,
@@ -586,6 +632,19 @@ static cudaError_t allocate_k1_workspace(sq_cuda_k1_workspace *workspace) {
               cudaMalloc(reinterpret_cast<void **>(&workspace->sums_b),
                          workspace->padded_count * sizeof(float)),
               return error);
+  if (allocate_cub) {
+    ScaledSqIterator iter = {NULL, NULL, NULL, 0};
+    workspace->cub_temp_bytes = 0;
+    SQ_CUDA_TRY(error,
+                cub::DeviceReduce::Sum(NULL, workspace->cub_temp_bytes, iter,
+                                       workspace->sums_a,
+                                       (size_t)workspace->element_count),
+                return error);
+    const size_t alloc_bytes =
+        workspace->cub_temp_bytes > 0 ? workspace->cub_temp_bytes : 1;
+    SQ_CUDA_TRY(error, cudaMalloc(&workspace->cub_temp, alloc_bytes),
+                return error);
+  }
   return error;
 }
 
@@ -594,6 +653,53 @@ static void destroy_k1_workspace(sq_cuda_k1_workspace *workspace) {
   (void)cudaFree(workspace->invalid_partials);
   (void)cudaFree(workspace->sums_a);
   (void)cudaFree(workspace->sums_b);
+  (void)cudaFree(workspace->cub_temp);
+}
+
+static int launch_k1_unordered(const float *device_values, uint64_t count,
+                               const sq_cuda_k1_workspace *workspace,
+                               float *device_scale, int *device_status,
+                               int grid_size, cudaStream_t stream) {
+  const uint64_t block_count = workspace->block_count;
+  const uint64_t word_count = count / 4 + (count % 4 != 0);
+  const uint64_t auto_max_grid = (uint64_t)sq_cuda_automatic_grid(
+      word_count, SQ_CUDA_REDUCTION_THREADS * 2);
+  uint64_t max_grid = grid_size > 0 ? (uint64_t)grid_size
+                                    : (auto_max_grid < SQ_CUDA_K1_MAX_AUTO_GRID
+                                           ? auto_max_grid
+                                           : SQ_CUDA_K1_MAX_AUTO_GRID);
+  if (max_grid > block_count) {
+    max_grid = block_count;
+  }
+  if ((uintptr_t)device_values % sizeof(float4) != 0) {
+    return (int)cudaErrorMisalignedAddress;
+  }
+  if (workspace->cub_temp == NULL) {
+    return (int)cudaErrorInvalidValue;
+  }
+
+  max_vector_kernel<<<(unsigned int)max_grid, SQ_CUDA_REDUCTION_THREADS, 0,
+                      stream>>>(device_values, count, workspace->max_partials,
+                                workspace->invalid_partials);
+  cudaError_t error;
+  SQ_CUDA_TRY(error, cudaGetLastError(), return (int)error);
+
+  reduce_max_kernel<<<1, SQ_CUDA_REDUCTION_THREADS, 0, stream>>>(
+      workspace->max_partials, workspace->invalid_partials, max_grid,
+      device_scale, device_status);
+  SQ_CUDA_TRY(error, cudaGetLastError(), return (int)error);
+
+  ScaledSqIterator iter = {device_values, device_scale, device_status, 0};
+  size_t temp_bytes = workspace->cub_temp_bytes;
+  SQ_CUDA_TRY(error,
+              cub::DeviceReduce::Sum(workspace->cub_temp, temp_bytes, iter,
+                                     workspace->sums_a, (size_t)count, stream),
+              return (int)error);
+
+  finish_scale_kernel<<<1, 1, 0, stream>>>(workspace->sums_a, device_scale,
+                                           device_status);
+  SQ_CUDA_TRY(error, cudaGetLastError(), return (int)error);
+  return (int)cudaSuccess;
 }
 
 static int launch_k1_optimized(const float *device_values, uint64_t count,
@@ -706,6 +812,10 @@ static int launch_k1(int k1_variant, const float *device_values, uint64_t count,
   }
   if (k1_variant == SQ_CUDA_K1_OPTIMIZED) {
     return launch_k1_optimized(device_values, count, workspace, device_scale,
+                               device_status, grid_size, stream);
+  }
+  if (k1_variant == SQ_CUDA_K1_UNORDERED) {
+    return launch_k1_unordered(device_values, count, workspace, device_scale,
                                device_status, grid_size, stream);
   }
 
@@ -1436,6 +1546,12 @@ run_bench_pipeline(sq_cuda_bench_context *context, uint8_t bit_width,
                                      context->events[SQ_BENCH_K3_STOP]),
                 return SQ_ERR_CUDA);
     sample->k3_ms = elapsed;
+    SQ_CUDA_TRY(error,
+                cudaEventElapsedTime(&elapsed,
+                                     context->events[SQ_BENCH_K1_START],
+                                     context->events[SQ_BENCH_K3_STOP]),
+                return SQ_ERR_CUDA);
+    sample->kernel_ms = elapsed;
     sample->h2d_ms = 0.0;
     sample->d2h_ms = 0.0;
     sample->cpu_ms = 0.0;
@@ -1644,7 +1760,12 @@ sq_status sq_cuda_bench(const sq_cuda_config *config, uint8_t *base_payload,
     return SQ_ERR_ARGUMENT;
   }
   if (k1_variant != SQ_CUDA_K1_REFERENCE &&
-      k1_variant != SQ_CUDA_K1_OPTIMIZED) {
+      k1_variant != SQ_CUDA_K1_OPTIMIZED &&
+      k1_variant != SQ_CUDA_K1_UNORDERED) {
+    return SQ_ERR_ARGUMENT;
+  }
+  if (k1_variant == SQ_CUDA_K1_UNORDERED &&
+      boundary != SQ_CUDA_BENCH_RESIDENT) {
     return SQ_ERR_ARGUMENT;
   }
   if (!valid_launch_geometry(block_size, grid_size) ||
@@ -1775,7 +1896,8 @@ sq_status sq_cuda_bench(const sq_cuda_config *config, uint8_t *base_payload,
       result = geometry_status;
       goto done;
     }
-    error = allocate_k1_workspace(&context.k1_workspace);
+    error = allocate_k1_workspace(&context.k1_workspace,
+                                  k1_variant == SQ_CUDA_K1_UNORDERED);
     if (error != cudaSuccess) {
       goto done;
     }

@@ -260,6 +260,75 @@ sq_status sq_avx2_compute_scale_with_workspace(const float *values,
   return SQ_OK;
 }
 
+/* Eight independent lane accumulators so both MSVC and GCC vectorize the inner
+   sum-of-squares loop without floating-point reassociation. */
+static void accumulate_unordered_lanes(const float *restrict chunk,
+                                       float *restrict acc, float max_abs) {
+  int lane;
+
+  for (lane = 0; lane < 8; lane++) { /* avx2-hot */
+    float ratio = fabsf(chunk[lane]) / max_abs;
+    acc[lane] = acc[lane] + ratio * ratio;
+  }
+}
+
+sq_status sq_avx2_compute_scale_unordered(const float *values, size_t count,
+                                          float *scale, int threads) {
+  uint32_t max_bits;
+  float max_abs;
+  float total = 0.0f;
+
+  if (scale == NULL || (count != 0 && values == NULL)) {
+    return SQ_ERR_ARGUMENT;
+  }
+  *scale = 0.0f;
+  if (count == 0) {
+    return SQ_OK;
+  }
+
+  max_bits = max_magnitude_bits(values, count, threads);
+  if (max_bits >= NONFINITE_BITS) {
+    return SQ_ERR_NONFINITE;
+  }
+  if (max_bits == 0) {
+    return SQ_OK;
+  }
+  memcpy(&max_abs, &max_bits, sizeof max_abs);
+
+  omp_set_dynamic(0);
+#pragma omp parallel num_threads(threads) reduction(+ : total)
+  {
+    float acc[8] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+    size_t begin, end, i;
+    int lane;
+    float local = 0.0f;
+
+    unit_range(count, omp_get_thread_num(), omp_get_num_threads(), &begin,
+               &end);
+    for (i = begin; i + 8 <= end; i += 8) {
+      accumulate_unordered_lanes(values + i, acc, max_abs);
+    }
+    for (lane = 0; lane < 8; lane++) {
+      local += acc[lane];
+    }
+    for (; i < end; i++) {
+      float ratio = fabsf(values[i]) / max_abs;
+      local += ratio * ratio;
+    }
+    total += local;
+  }
+
+  {
+    float root = sqrtf(total);
+    float result = max_abs * root;
+    if (!isfinite(result)) {
+      return SQ_ERR_SCALE_OVERFLOW;
+    }
+    *scale = result;
+  }
+  return SQ_OK;
+}
+
 /* Philox4x32-10 for PHILOX_CHUNK consecutive groups, one lane per group. */
 static void philox_chunk(const sq_rng_stream *s, uint64_t first_group,
                          uint32_t *restrict out) {

@@ -1,0 +1,173 @@
+"""AVX2 thread-placement pilot helper implementing the pre-registered selection rule."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import tempfile
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from stoquant import layout
+from stoquant.host import (
+    get_process_affinity,
+    parse_affinity_mask,
+    process_affinity,
+    resolve_linux_gpu_numa_affinity,
+)
+from stoquant.inputs import DEFAULT_INPUT_SEED, generate_family_inputs
+from stoquant.provenance import collect_git_provenance, find_binary, query_device_attributes
+from stoquant.runner import (
+    DEFAULT_COMPRESSION_SEED,
+    REAL_BENCH_PROCESS,
+    BenchProcess,
+    run_bench_process,
+)
+
+PILOT_COUNT = 1 << 24
+PILOT_BITS = 8
+PILOT_TRIALS = 5
+PILOT_REPS = 30
+TIE_TOLERANCE = 0.01
+MASK_PRIORITY = {"default": 0, "even-logical-cpus": 1, "p-core": 2}
+
+
+def select_best_candidate(candidates: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """Pick lowest median wall time; within 1%, pick fewer threads then mask priority."""
+    if not candidates:
+        raise ValueError("pilot candidates must be non-empty")
+    best_ms = min(float(c["median_ms"]) for c in candidates)
+    cutoff = best_ms * (1.0 + TIE_TOLERANCE)
+    tied = [c for c in candidates if float(c["median_ms"]) <= cutoff]
+    return min(
+        tied,
+        key=lambda c: (
+            int(c["threads"]),
+            MASK_PRIORITY.get(str(c["mask_name"]), 99),
+            float(c["median_ms"]),
+        ),
+    )
+
+
+def _cpu_count(mask: int) -> int:
+    return mask.bit_count()
+
+
+def run_thread_pilot(
+    *,
+    root: Path,
+    platform_kind: str,
+    p_core_mask: str | None = None,
+    trials: int = PILOT_TRIALS,
+    reps: int = PILOT_REPS,
+    process: BenchProcess = REAL_BENCH_PROCESS,
+) -> dict[str, Any]:
+    git_prov = collect_git_provenance(root)
+    binary = find_binary(root, require_cuda=False, git_prov=git_prov).path
+    inherited_mask = get_process_affinity()
+
+    mask_specs: list[tuple[str, int]] = []
+    if platform_kind == "laptop":
+        base_threads = (6, 8, 12, 16, 24)
+        mask_specs.append(("default", parse_affinity_mask("default", inherited_mask)))
+        mask_specs.append(
+            ("even-logical-cpus", parse_affinity_mask("even-logical-cpus", inherited_mask))
+        )
+        if p_core_mask is not None:
+            mask_specs.append(("p-core", parse_affinity_mask(p_core_mask, inherited_mask)))
+    elif platform_kind == "hub":
+        pci_bus_id = None
+        try:
+            probe = query_device_attributes(root, git_prov=git_prov)
+            pci_bus_id = probe.attributes.get("pci_bus_id")
+        except (FileNotFoundError, RuntimeError, OSError, TypeError, ValueError):
+            pci_bus_id = None
+        numa_mask, _ = resolve_linux_gpu_numa_affinity(pci_bus_id, inherited_mask)
+        c_local = _cpu_count(numa_mask)
+        base_threads = tuple(sorted({min(t, c_local) for t in (8, 16, 32, c_local) if t >= 1}))
+        mask_specs.append(("default", numa_mask))
+    else:
+        raise ValueError(f"unknown platform {platform_kind!r}; choose 'laptop' or 'hub'")
+
+    candidates: list[dict[str, Any]] = []
+    with tempfile.TemporaryDirectory() as tmp_name:
+        tmp_dir = Path(tmp_name)
+        inputs = generate_family_inputs("dense", (PILOT_COUNT,), tmp_dir, DEFAULT_INPUT_SEED)
+        input_path = inputs[f"n{PILOT_COUNT}"].path
+
+        for mask_name, mask in mask_specs:
+            cap = _cpu_count(mask)
+            thread_counts = sorted({min(t, cap) for t in base_threads if t >= 1})
+            with process_affinity(mask):
+                for threads in thread_counts:
+                    trial_medians: list[float] = []
+                    for _ in range(trials):
+                        resp, err = run_bench_process(
+                            binary,
+                            input_path,
+                            count=PILOT_COUNT,
+                            bits=PILOT_BITS,
+                            backend="cpu-avx2",
+                            extra_args=["--threads", str(threads)],
+                            seed=DEFAULT_COMPRESSION_SEED,
+                            warmups=10,
+                            reps=reps,
+                            process=process,
+                        )
+                        if resp is None:
+                            raise RuntimeError(
+                                f"pilot failed ({mask_name}, threads={threads}): {err}"
+                            )
+                        trial_medians.append(float(np.median(resp.samples_ms)))
+                    candidates.append(
+                        {
+                            "mask_name": mask_name,
+                            "affinity_mask": hex(mask),
+                            "threads": threads,
+                            "trial_medians_ms": trial_medians,
+                            "median_ms": float(np.median(trial_medians)),
+                        }
+                    )
+
+    winner = select_best_candidate(candidates)
+    return {
+        "platform": platform_kind,
+        "count": PILOT_COUNT,
+        "bits": PILOT_BITS,
+        "trials": trials,
+        "reps": reps,
+        "selected": winner,
+        "candidates": candidates,
+    }
+
+
+def main(argv: list[str] | None = None, prog: str | None = None) -> int:
+    parser = argparse.ArgumentParser(prog=prog, description="Run AVX2 thread-placement pilot")
+    parser.add_argument(
+        "--platform",
+        choices=("laptop", "hub"),
+        default="laptop" if os.name == "nt" else "hub",
+    )
+    parser.add_argument("--p-core-mask", type=str, default=None)
+    parser.add_argument("--output", type=Path, default=None)
+    args = parser.parse_args(argv)
+    result = run_thread_pilot(
+        root=layout.ROOT,
+        platform_kind=args.platform,
+        p_core_mask=args.p_core_mask,
+    )
+    encoded = json.dumps(result, indent=2)
+    if args.output is not None:
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        args.output.write_text(encoded + "\n", encoding="utf-8")
+    print(encoded)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -6,6 +6,13 @@
 
 #include "sq_rng.h"
 
+#ifdef _MSC_VER
+#pragma fp_contract(off)
+#define SQ_NO_VECTOR __pragma(loop(no_vector))
+#else
+#define SQ_NO_VECTOR
+#endif
+
 sq_status sq_validate_input(const float *values, size_t count) {
   size_t i;
   if (count != 0 && values == NULL) {
@@ -27,15 +34,18 @@ static float reduce_block(const float *values, size_t count, size_t start,
       remaining < SQ_SCALE_BLOCK_SIZE ? remaining : SQ_SCALE_BLOCK_SIZE;
   size_t i, stride;
 
+  SQ_NO_VECTOR
   for (i = 0; i < SQ_SCALE_BLOCK_SIZE; i++) {
     terms[i] = 0.0f;
   }
+  SQ_NO_VECTOR
   for (i = 0; i < block_count; i++) {
     float ratio = fabsf(values[start + i]) / max_abs;
     terms[i] = ratio * ratio;
   }
 
   for (stride = SQ_SCALE_BLOCK_SIZE / 2; stride != 0; stride /= 2) {
+    SQ_NO_VECTOR
     for (i = 0; i < stride; i++) {
       terms[i] = terms[2 * i] + terms[2 * i + 1];
     }
@@ -76,6 +86,7 @@ sq_status sq_compute_scale_with_workspace(const float *values, size_t count,
     return SQ_OK;
   }
 
+  SQ_NO_VECTOR
   for (i = 0; i < count; i++) {
     float magnitude;
 
@@ -111,6 +122,7 @@ sq_status sq_compute_scale_with_workspace(const float *values, size_t count,
     partials[i] = reduce_block(values, count, start, max_abs);
   }
   for (stride = padded_count / 2; stride != 0; stride /= 2) {
+    SQ_NO_VECTOR
     for (i = 0; i < stride; i++) {
       // 2 * i + 1 < 2 * stride <= padded_count; the analyzer cannot divide.
       // NOLINTNEXTLINE(clang-analyzer-security.ArrayBound)
@@ -223,12 +235,14 @@ sq_status sq_encode_payload_prologue(uint8_t bit_width, const float *values,
       return SQ_ERR_SCALE;
     }
     if (bit_width == SQ_Q8_BITS) {
+      SQ_NO_VECTOR
       for (i = 0; i < count; i++) {
         payload[i] = (uint8_t)state->signed_limit;
       }
     } else {
       size_t pairs = count / 2;
       uint8_t center = (uint8_t)(state->signed_limit & 0x0F);
+      SQ_NO_VECTOR
       for (i = 0; i < pairs; i++) {
         payload[i] = (uint8_t)(center | (center << 4));
       }
@@ -261,6 +275,7 @@ sq_status sq_encode_payload(uint8_t bit_width, const float *values,
   s = state.signed_limit;
 
   if (bit_width == SQ_Q8_BITS) {
+    SQ_NO_VECTOR
     for (i = 0; i < count; i++) {
       float absolute_value = fabsf(values[i]);
       float scaled = (absolute_value / scale) * (float)s;
@@ -280,6 +295,7 @@ sq_status sq_encode_payload(uint8_t bit_width, const float *values,
     }
   } else {
     size_t pairs = count / 2;
+    SQ_NO_VECTOR
     for (i = 0; i < pairs; i++) {
       int sc0, sc1;
       float av0 = fabsf(values[2 * i]);

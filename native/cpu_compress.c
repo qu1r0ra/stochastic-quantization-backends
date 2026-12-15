@@ -1,6 +1,17 @@
+#ifndef _WIN32
+#define _POSIX_C_SOURCE 200809L
+#endif
+
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
+#include <time.h>
+#endif
 
+#include "bench_clock.h"
 #include "cpu_compress.h"
 #include "quantizer.h"
 #include "quantizer_avx2.h"
@@ -18,16 +29,19 @@ sq_cpu_compress_workspace_reserve(sq_cpu_compress_workspace *workspace,
                                   size_t count) {
   size_t partial_count;
 
-  if (workspace == NULL ||
-      (backend != SQ_BACKEND_CPU && backend != SQ_BACKEND_CPU_AVX2) ||
-      (backend == SQ_BACKEND_CPU && threads != 0) ||
-      (backend == SQ_BACKEND_CPU_AVX2 && threads < 1)) {
+  int is_avx2 = backend == SQ_BACKEND_CPU_AVX2 ||
+                backend == SQ_BACKEND_CPU_AVX2_UNORDERED;
+
+  if (workspace == NULL || (backend != SQ_BACKEND_CPU && !is_avx2) ||
+      (backend == SQ_BACKEND_CPU && threads != 0) || (is_avx2 && threads < 1)) {
     return SQ_ERR_ARGUMENT;
   }
   if (count > SIZE_MAX / sizeof *workspace->generated_words) {
     return SQ_ERR_MEMORY;
   }
-  partial_count = sq_scale_workspace_elements(count);
+  partial_count = backend == SQ_BACKEND_CPU_AVX2_UNORDERED
+                      ? 0
+                      : sq_scale_workspace_elements(count);
   if (partial_count == SIZE_MAX ||
       partial_count > SIZE_MAX / sizeof *workspace->scale_partials) {
     return SQ_ERR_MEMORY;
@@ -72,6 +86,9 @@ static sq_status cpu_compute_scale(const float *values, size_t count,
     return sq_compute_scale_with_workspace(values, count, scale, partials,
                                            partial_capacity);
   }
+  if (backend == SQ_BACKEND_CPU_AVX2_UNORDERED) {
+    return sq_avx2_compute_scale_unordered(values, count, scale, threads);
+  }
   return sq_avx2_compute_scale_with_workspace(values, count, scale, partials,
                                               partial_capacity, threads);
 }
@@ -96,13 +113,12 @@ static sq_status cpu_encode_payload(uint8_t bits, const float *values,
                                 threads);
 }
 
-sq_status sq_cpu_compress(sq_backend backend, uint8_t bit_width,
-                          const float *values, size_t count, uint64_t seed,
-                          uint64_t tensor_id, uint64_t invocation_id,
-                          int prescribed_scale_seen, float prescribed_scale,
-                          const uint32_t *prescribed_words, int threads,
-                          sq_cpu_compress_workspace *workspace,
-                          uint8_t *record) {
+sq_status sq_cpu_compress_timed(
+    sq_backend backend, uint8_t bit_width, const float *values, size_t count,
+    uint64_t seed, uint64_t tensor_id, uint64_t invocation_id,
+    int prescribed_scale_seen, float prescribed_scale,
+    const uint32_t *prescribed_words, int threads,
+    sq_cpu_compress_workspace *workspace, uint8_t *record, double *k1_ms_out) {
   uint32_t *generated_words;
   float *scale_partials;
   float scale;
@@ -112,8 +128,29 @@ sq_status sq_cpu_compress(sq_backend backend, uint8_t bit_width,
   generated_words = workspace->generated_words;
   scale_partials = workspace->scale_partials;
 
+  if (k1_ms_out != NULL) {
+    *k1_ms_out = 0.0;
+  }
   if (prescribed_scale_seen) {
     scale = prescribed_scale;
+  } else if (k1_ms_out != NULL) {
+    bench_clock_frequency clock_frequency;
+    double k1_start_ms = 0.0, k1_stop_ms = 0.0;
+
+    if (!bench_clock_init(&clock_frequency) ||
+        !bench_clock_now_ms(&clock_frequency, &k1_start_ms)) {
+      return SQ_ERR_CLOCK;
+    }
+    status =
+        cpu_compute_scale(values, count, &scale, scale_partials,
+                          workspace->scale_partial_capacity, backend, threads);
+    if (status != SQ_OK) {
+      return status;
+    }
+    if (!bench_clock_now_ms(&clock_frequency, &k1_stop_ms)) {
+      return SQ_ERR_CLOCK;
+    }
+    *k1_ms_out = k1_stop_ms - k1_start_ms;
   } else {
     status =
         cpu_compute_scale(values, count, &scale, scale_partials,
@@ -137,4 +174,17 @@ sq_status sq_cpu_compress(sq_backend backend, uint8_t bit_width,
                             prescribed_words != NULL ? prescribed_words
                                                      : generated_words,
                             record + SQ_HEADER_SIZE, backend, threads);
+}
+
+sq_status sq_cpu_compress(sq_backend backend, uint8_t bit_width,
+                          const float *values, size_t count, uint64_t seed,
+                          uint64_t tensor_id, uint64_t invocation_id,
+                          int prescribed_scale_seen, float prescribed_scale,
+                          const uint32_t *prescribed_words, int threads,
+                          sq_cpu_compress_workspace *workspace,
+                          uint8_t *record) {
+  return sq_cpu_compress_timed(backend, bit_width, values, count, seed,
+                               tensor_id, invocation_id, prescribed_scale_seen,
+                               prescribed_scale, prescribed_words, threads,
+                               workspace, record, NULL);
 }

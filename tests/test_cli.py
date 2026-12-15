@@ -805,7 +805,7 @@ def test_threads_is_validated_and_avx2_only(tmp_path, arguments):
     assert not output_path.exists()
 
 
-@pytest.mark.parametrize("boundary", ["host-host", "gpu-origin", "resident"])
+@pytest.mark.parametrize("boundary", ["host-host", "resident"])
 def test_cpu_avx2_bench_rejects_boundary(tmp_path, boundary):
     input_path = tmp_path / "input.f32"
     _write_f32(input_path, np.ones(3, dtype=np.float32))

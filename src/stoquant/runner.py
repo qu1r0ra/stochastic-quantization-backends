@@ -47,6 +47,8 @@ class ValidatedBenchResponse:
     samples_ms: list[int | float]
     stage_samples_ms: dict[str, list[int | float]]
     capture_and_instantiate_ms: int | float | None
+    record_sha256: str | None = None
+    scale_bits_hex: str | None = None
 
 
 class BenchResponseError(ValueError):
@@ -234,7 +236,8 @@ def run_bench_process(
     return response, None
 
 
-_STAGE_KEYS = ("k1_ms", "k2_ms", "k3_ms", "h2d_ms", "d2h_ms", "cpu_ms")
+_STAGE_KEYS = ("k1_ms", "k2_ms", "k3_ms", "kernel_ms", "h2d_ms", "d2h_ms", "cpu_ms")
+_HEX_CHARS = frozenset("0123456789abcdef")
 
 
 def _option_value(extra_args: Sequence[str], option: str, default: str | None = None) -> str | None:
@@ -268,6 +271,7 @@ def _expected_configuration(
     defaults = {
         "cpu": "host-host",
         "cpu-avx2": "host-host",
+        "cpu-avx2-unordered": "host-host",
         "cuda": CUDA_RESIDENT.boundary,
     }
     if backend not in defaults:
@@ -301,7 +305,7 @@ def _expected_configuration(
     }
     if backend == "cuda":
         expected["k1"] = k1
-    if backend == "cpu-avx2":
+    if backend in {"cpu-avx2", "cpu-avx2-unordered"}:
         requested_threads = _option_value(extra_args, "--threads")
         expected["threads"] = int(requested_threads) if requested_threads is not None else None
     return expected
@@ -358,17 +362,19 @@ def _required_stages(backend: str, boundary: str) -> tuple[str, ...]:
         if boundary == "resident-graph":
             return ()
         if boundary == "host-origin":
-            return ("k1_ms", "k2_ms", "k3_ms", "h2d_ms", "d2h_ms")
+            return ("k1_ms", "k2_ms", "k3_ms", "kernel_ms", "h2d_ms", "d2h_ms")
         if boundary == "gpu-origin":
-            return ("k1_ms", "k2_ms", "k3_ms", "d2h_ms")
+            return ("k1_ms", "k2_ms", "k3_ms", "kernel_ms", "d2h_ms")
         if boundary == "resident":
-            return ("k1_ms", "k2_ms", "k3_ms")
+            return ("k1_ms", "k2_ms", "k3_ms", "kernel_ms")
     if backend == "cpu" and boundary == "gpu-origin":
         return ("d2h_ms", "cpu_ms")
     if backend == "cpu" and boundary == "host-host":
         return ()
-    if backend == "cpu-avx2" and boundary == "host-host":
-        return ()
+    if backend == "cpu-avx2" and boundary == "gpu-origin":
+        return ("k1_ms", "d2h_ms", "cpu_ms")
+    if backend in {"cpu-avx2", "cpu-avx2-unordered"} and boundary == "host-host":
+        return ("k1_ms",)
     raise BenchResponseError(
         f"stoquant bench response has unsupported backend/boundary {backend!r}/{boundary!r}"
     )
@@ -404,7 +410,7 @@ def validate_bench_response(
         raise BenchResponseError(
             "stoquant bench response configuration has k1 for a non-CUDA backend"
         )
-    if backend != "cpu-avx2" and "threads" in configuration:
+    if backend not in {"cpu-avx2", "cpu-avx2-unordered"} and "threads" in configuration:
         raise BenchResponseError(
             "stoquant bench response configuration has threads for a non-AVX2 backend"
         )
@@ -459,7 +465,35 @@ def validate_bench_response(
             "stoquant bench response has capture_and_instantiate_ms outside resident-graph"
         )
 
-    return ValidatedBenchResponse(payload, configuration, samples, stage_samples, capture)
+    record_sha256 = payload.get("record_sha256")
+    if record_sha256 is not None and (
+        not isinstance(record_sha256, str)
+        or len(record_sha256) != 64
+        or not set(record_sha256).issubset(_HEX_CHARS)
+    ):
+        raise BenchResponseError(
+            f"stoquant bench response record_sha256 is invalid: {record_sha256!r}"
+        )
+    scale_bits_hex = payload.get("scale_bits_hex")
+    if scale_bits_hex is not None and (
+        not isinstance(scale_bits_hex, str)
+        or not scale_bits_hex.startswith("0x")
+        or len(scale_bits_hex) != 10
+        or not set(scale_bits_hex[2:]).issubset(_HEX_CHARS)
+    ):
+        raise BenchResponseError(
+            f"stoquant bench response scale_bits_hex is invalid: {scale_bits_hex!r}"
+        )
+
+    return ValidatedBenchResponse(
+        payload,
+        configuration,
+        samples,
+        stage_samples,
+        capture,
+        record_sha256=record_sha256,
+        scale_bits_hex=scale_bits_hex,
+    )
 
 
 def in_process_warmups(minimum: int, seconds: float, rep_ms: float) -> int:

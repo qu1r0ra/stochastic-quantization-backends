@@ -32,4 +32,13 @@ sq_status sq_cpu_compress(sq_backend backend, uint8_t bit_width,
                           sq_cpu_compress_workspace *workspace,
                           uint8_t *record);
 
+/* Same as sq_cpu_compress, also recording the K1 scale-computation duration in
+   milliseconds when k1_ms_out is non-NULL (0.0 when prescribed_scale_seen). */
+sq_status sq_cpu_compress_timed(
+    sq_backend backend, uint8_t bit_width, const float *values, size_t count,
+    uint64_t seed, uint64_t tensor_id, uint64_t invocation_id,
+    int prescribed_scale_seen, float prescribed_scale,
+    const uint32_t *prescribed_words, int threads,
+    sq_cpu_compress_workspace *workspace, uint8_t *record, double *k1_ms_out);
+
 #endif

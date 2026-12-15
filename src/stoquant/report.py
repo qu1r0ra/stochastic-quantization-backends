@@ -22,9 +22,6 @@ from stoquant.design import (
     CUDA_GPU_ORIGIN,
     CUDA_HOST_ORIGIN,
     CUDA_RESIDENT,
-    CUDA_RESIDENT_GRAPH,
-    REPORT_LABELS,
-    REPORT_PATHS,
 )
 from stoquant.plotting import pyplot
 from stoquant.schema import read_snapshot
@@ -38,12 +35,26 @@ from stoquant.stats import (
 
 # "optimized" is the opt-in AVX2 CPU comparator (issue #22): an F1 line and a
 # descriptive F2 line only. It never enters T1, the crossovers or a claim.
-PATHS = tuple(path.key for path in REPORT_PATHS)
-CUDA_PATHS = tuple(path.key for path in REPORT_PATHS if path.backend == "cuda")
+PATHS: tuple[str, ...] = ("comparator", "optimized", "resident", "resident-graph", "host-origin")
+CUDA_PATHS: tuple[str, ...] = ("resident", "resident-graph", "host-origin")
 STAGE_PATHS = (CUDA_RESIDENT.key, CUDA_HOST_ORIGIN.key)
-LABELS = dict(zip(PATHS, REPORT_LABELS, strict=True))
-COLORS = dict(zip(PATHS, ("#555555", "#CC79A7", "#0072B2", "#009E73", "#E69F00"), strict=True))
-MARKERS = dict(zip(PATHS, ("s", "v", "o", "D", "^"), strict=True))
+LABELS: dict[str, str] = dict(
+    zip(
+        PATHS,
+        (
+            "C comparator",
+            "AVX2 comparator (descriptive)",
+            "CUDA resident",
+            "CUDA resident-graph",
+            "CUDA host-origin",
+        ),
+        strict=True,
+    )
+)
+COLORS: dict[str, str] = dict(
+    zip(PATHS, ("#555555", "#CC79A7", "#0072B2", "#009E73", "#E69F00"), strict=True)
+)
+MARKERS: dict[str, str] = dict(zip(PATHS, ("s", "v", "o", "D", "^"), strict=True))
 STAGE_COUNTS = (1 << 14, 1 << 18, 1 << 22, 1 << 26)
 STAGES = (
     ("k1_ms", "scale (K1)", "#0072B2"),
@@ -337,13 +348,13 @@ def plot_graph_vs_resident(indexed, counts, bit_widths, out: Path) -> None:
         1, len(bit_widths), figsize=(5.5 * len(bit_widths), 4.2), sharey=True, squeeze=False
     )
     has_any = False
+    graph_key = "resident-graph"
+    graph_color = "#009E73"
+    graph_marker = "D"
+    graph_label = "CUDA resident-graph"
     for ax, bits in zip(axes[0], bit_widths, strict=True):
         ax.axhline(1.0, color="black", linewidth=0.8, linestyle="--")
-        rows = [
-            indexed[(n, bits, CUDA_RESIDENT_GRAPH.key)]
-            for n in counts
-            if (n, bits, CUDA_RESIDENT_GRAPH.key) in indexed
-        ]
+        rows = [indexed[(n, bits, graph_key)] for n in counts if (n, bits, graph_key) in indexed]
         rows = [
             r
             for r in rows
@@ -372,33 +383,31 @@ def plot_graph_vs_resident(indexed, counts, bit_widths, out: Path) -> None:
                 for v in vs_res_list
             ]
         )
-        plot_interval(
-            ax, x, y, bounds, COLORS[CUDA_RESIDENT_GRAPH.key], LABELS[CUDA_RESIDENT_GRAPH.key]
-        )
+        plot_interval(ax, x, y, bounds, graph_color, graph_label)
         direction = np.array([direction_supported(v) for v in vs_res_list])
         magnitude = np.array([bool(magnitude_supported(v)) for v in vs_res_list])
         ax.scatter(
             x[magnitude],
             y[magnitude],
-            marker=MARKERS[CUDA_RESIDENT_GRAPH.key],
-            color=COLORS[CUDA_RESIDENT_GRAPH.key],
+            marker=graph_marker,
+            color=graph_color,
             zorder=3,
         )
         only = direction & ~magnitude
         ax.scatter(
             x[only],
             y[only],
-            marker=MARKERS[CUDA_RESIDENT_GRAPH.key],
+            marker=graph_marker,
             facecolors="white",
-            edgecolors=COLORS[CUDA_RESIDENT_GRAPH.key],
+            edgecolors=graph_color,
             zorder=3,
         )
         ax.scatter(
             x[~direction],
             y[~direction],
-            marker=MARKERS[CUDA_RESIDENT_GRAPH.key],
+            marker=graph_marker,
             facecolors="white",
-            edgecolors=COLORS[CUDA_RESIDENT_GRAPH.key],
+            edgecolors=graph_color,
             alpha=0.35,
             zorder=3,
         )

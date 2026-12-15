@@ -10,6 +10,7 @@
 #include "quantizer.h"
 #include "quantizer_avx2.h"
 #include "run_invocation.h"
+#include "sha256.h"
 #ifdef SQ_ENABLE_CUDA
 #include "quantizer_cuda.h"
 #endif
@@ -100,8 +101,11 @@ static int default_thread_count(void) {
  * size. */
 static sq_status resolve_cpu_threads(sq_backend backend, int threads_seen,
                                      uint64_t requested, int *threads) {
+  int is_avx2 = backend == SQ_BACKEND_CPU_AVX2 ||
+                backend == SQ_BACKEND_CPU_AVX2_UNORDERED;
+
   *threads = 0;
-  if (backend != SQ_BACKEND_CPU_AVX2) {
+  if (!is_avx2) {
     return threads_seen ? SQ_ERR_ARGUMENT : SQ_OK;
   }
   if (!sq_avx2_is_supported()) {
@@ -330,11 +334,12 @@ static sq_cuda_config make_cuda_config(const sq_options *options,
 static sq_status bench_cpu_gpu_origin(
     sq_backend backend, uint8_t bits, const float *values, size_t count,
     uint64_t seed, uint64_t tensor_id, uint64_t invocation_id, int scale_seen,
-    float prescribed_scale, const uint32_t *prescribed_words,
+    float prescribed_scale, const uint32_t *prescribed_words, int threads,
     sq_cpu_compress_workspace *workspace,
     sq_cuda_transfer_policy transfer_policy, uint64_t warmups, uint64_t reps,
     uint8_t *record, const char *output_path, size_t record_size,
-    sq_bench_sample *samples, uint64_t invocation_id_step) {
+    sq_bench_sample *samples, uint64_t invocation_id_step,
+    char record_sha256[SQ_SHA256_HEX_SIZE], uint32_t *scale_bits_out) {
   sq_cuda_staging *staging = NULL;
   bench_clock_frequency clock_frequency;
   const float *landing;
@@ -350,11 +355,13 @@ static sq_status bench_cpu_gpu_origin(
   if (status == SQ_OK) {
     status = sq_cpu_compress(backend, bits, landing, count, seed, tensor_id,
                              invocation_id, scale_seen, prescribed_scale,
-                             prescribed_words, 0, workspace, record);
+                             prescribed_words, threads, workspace, record);
   }
   if (status != SQ_OK) {
     goto done;
   }
+  sq_sha256_hex(record, record_size, record_sha256);
+  *scale_bits_out = sq_load_u32_le(record + 16);
   if (output_path != NULL && !sq_write_file(output_path, record, record_size)) {
     status = SQ_ERR_IO;
     goto done;
@@ -365,7 +372,7 @@ static sq_status bench_cpu_gpu_origin(
     goto done;
   }
   for (uint64_t run = 0; run < warmups + reps; run++) {
-    double start_ms, cpu_start_ms, stop_ms;
+    double start_ms, cpu_start_ms, stop_ms, k1_ms = 0.0;
     uint64_t current_invocation = sq_run_invocation_id(
         invocation_id, warmups, reps, run, invocation_id_step);
     if (!bench_clock_now_ms(&clock_frequency, &start_ms)) {
@@ -380,9 +387,10 @@ static sq_status bench_cpu_gpu_origin(
       status = SQ_ERR_CLOCK;
       goto done;
     }
-    status = sq_cpu_compress(backend, bits, landing, count, seed, tensor_id,
-                             current_invocation, scale_seen, prescribed_scale,
-                             prescribed_words, 0, workspace, record);
+    status = sq_cpu_compress_timed(
+        backend, bits, landing, count, seed, tensor_id, current_invocation,
+        scale_seen, prescribed_scale, prescribed_words, threads, workspace,
+        record, backend == SQ_BACKEND_CPU_AVX2 ? &k1_ms : NULL);
     if (status != SQ_OK) {
       goto done;
     }
@@ -393,6 +401,7 @@ static sq_status bench_cpu_gpu_origin(
     if (run >= warmups) {
       sq_bench_sample *sample = &samples[run - warmups];
       sample->wall_ms = stop_ms - start_ms;
+      sample->k1_ms = k1_ms;
       sample->d2h_ms = d2h_ms;
       sample->cpu_ms = stop_ms - cpu_start_ms;
     }
@@ -428,6 +437,8 @@ static sq_status bench_file(int argc, char **argv) {
   sq_cpu_compress_workspace cpu_workspace = {0};
   sq_bench_sample *samples = NULL;
   sq_bench_result result;
+  char record_sha256[SQ_SHA256_HEX_SIZE] = {0};
+  uint32_t scale_bits = 0;
   size_t input_size = 0, word_size = 0, count = 0, payload_bytes;
   size_t record_size;
   bench_clock_frequency clock_frequency;
@@ -520,7 +531,8 @@ static sq_status bench_file(int argc, char **argv) {
     goto done;
   }
 
-  cpu_gpu_origin = options.backend == SQ_BACKEND_CPU &&
+  cpu_gpu_origin = (options.backend == SQ_BACKEND_CPU ||
+                    options.backend == SQ_BACKEND_CPU_AVX2) &&
                    options.boundary == SQ_BOUNDARY_GPU_ORIGIN;
   if (options.backend != SQ_BACKEND_CUDA) {
     status = sq_cpu_compress_workspace_reserve(&cpu_workspace, options.backend,
@@ -528,11 +540,13 @@ static sq_status bench_file(int argc, char **argv) {
     if (status != SQ_OK) {
       goto done;
     }
-  }
-  if (options.backend != SQ_BACKEND_CUDA && !cpu_gpu_origin) {
     if (threads != 0) {
       team_size = sq_avx2_team_size(threads);
     }
+  }
+  if (options.backend != SQ_BACKEND_CUDA && !cpu_gpu_origin) {
+    int record_k1 = (legality->columns & SQ_BENCH_COLUMN_K1) != 0;
+
     status = sq_cpu_compress(
         options.backend, (uint8_t)bits, values, count, seed, tensor_id,
         invocation_id, scale_seen, prescribed_scale,
@@ -540,6 +554,8 @@ static sq_status bench_file(int argc, char **argv) {
     if (status != SQ_OK) {
       goto done;
     }
+    sq_sha256_hex(record, record_size, record_sha256);
+    scale_bits = sq_load_u32_le(record + 16);
     if (output_path != NULL &&
         !sq_write_file(output_path, record, record_size)) {
       status = SQ_ERR_IO;
@@ -550,17 +566,18 @@ static sq_status bench_file(int argc, char **argv) {
       goto done;
     }
     for (uint64_t run = 0; run < total_runs; run++) {
-      double start_ms, stop_ms;
+      double start_ms, stop_ms, k1_ms = 0.0;
       uint64_t current_invocation = sq_run_invocation_id(
           invocation_id, warmups, reps, run, legality->id_step);
       if (!bench_clock_now_ms(&clock_frequency, &start_ms)) {
         status = SQ_ERR_CLOCK;
         goto done;
       }
-      status = sq_cpu_compress(
+      status = sq_cpu_compress_timed(
           options.backend, (uint8_t)bits, values, count, seed, tensor_id,
           current_invocation, scale_seen, prescribed_scale,
-          words_path != NULL ? words : NULL, threads, &cpu_workspace, record);
+          words_path != NULL ? words : NULL, threads, &cpu_workspace, record,
+          record_k1 ? &k1_ms : NULL);
       if (status != SQ_OK) {
         goto done;
       }
@@ -570,6 +587,7 @@ static sq_status bench_file(int argc, char **argv) {
       }
       if (run >= warmups) {
         samples[run - warmups].wall_ms = stop_ms - start_ms;
+        samples[run - warmups].k1_ms = k1_ms;
       }
     }
   }
@@ -579,9 +597,10 @@ static sq_status bench_file(int argc, char **argv) {
     status = bench_cpu_gpu_origin(
         options.backend, (uint8_t)bits, values, count, seed, tensor_id,
         invocation_id, scale_seen, prescribed_scale,
-        words_path != NULL ? words : NULL, &cpu_workspace,
+        words_path != NULL ? words : NULL, threads, &cpu_workspace,
         cuda_transfer_policy(options.transfer_policy), warmups, reps, record,
-        output_path, record_size, samples, legality->id_step);
+        output_path, record_size, samples, legality->id_step, record_sha256,
+        &scale_bits);
     if (status != SQ_OK) {
       goto done;
     }
@@ -598,6 +617,8 @@ static sq_status bench_file(int argc, char **argv) {
     if (status != SQ_OK) {
       goto done;
     }
+    sq_sha256_hex(record, record_size, record_sha256);
+    scale_bits = sq_load_u32_le(record + 16);
     if (output_path != NULL &&
         !sq_write_file(output_path, record, record_size)) {
       status = SQ_ERR_IO;
@@ -627,6 +648,9 @@ static sq_status bench_file(int argc, char **argv) {
   result.payload_bytes = payload_bytes;
   result.samples = samples;
   result.capture_ms = capture_ms;
+  result.record_sha256 = record_sha256;
+  result.scale_bits = scale_bits;
+  result.has_record_digest = 1;
   sq_bench_print_json(&result);
   status = SQ_OK;
 

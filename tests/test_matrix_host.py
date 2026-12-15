@@ -42,7 +42,6 @@ def test_readiness_does_not_restrict_uptime():
         ({"stoquant_pids": [4242]}, "stoquant already running (pid 4242)"),
         ({"gpu_clock_event_reasons": "0x0000000000000024"}, "SwPowerCap, SwThermalSlowdown"),
         ({"gpu_clock_event_reasons": None}, "clock-event reasons unavailable"),
-        ({"gpu_clock_event_reasons": "[N/A]"}, "clock-event reasons unavailable"),
     ],
 )
 def test_readiness_names_each_failure(change, reason):
@@ -166,9 +165,9 @@ def test_course_flag_combines_with_run_options(monkeypatch):
 
 
 def test_affinity_mask_excludes_core_zero():
-    assert affinity_mask_excluding(EXCLUDED_LOGICAL_CPUS, 0b1111_1111_1111) == 0b1111_1111_1100
-    # Built from the current mask, so CPUs the process never had stay excluded.
-    assert affinity_mask_excluding(EXCLUDED_LOGICAL_CPUS, 0b1010_1111) == 0b1010_1100
+    assert EXCLUDED_LOGICAL_CPUS == ()
+    assert affinity_mask_excluding((0, 1), 0b1111_1111_1111) == 0b1111_1111_1100
+    assert affinity_mask_excluding((0, 1), 0b1010_1111) == 0b1010_1100
     with pytest.raises(RuntimeError, match="no logical CPU"):
         affinity_mask_excluding((0, 1), 0b11)
 

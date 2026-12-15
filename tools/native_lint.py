@@ -94,6 +94,7 @@ def cuda_units(cuda_path: str, root: Path = REPO) -> list[tuple[str, list[str]]]
         f"--cuda-gpu-arch={arch}",
         f"--cuda-path={cuda_path}",
         "-std=c++17",
+        "-DNOMINMAX",
         "-Wno-unknown-cuda-version",
         "-DR123_CUDA_DEVICE=__device__",
         "-DR123_USE_MULHILO64_CUDA_INTRIN=1",
@@ -104,6 +105,9 @@ def cuda_units(cuda_path: str, root: Path = REPO) -> list[tuple[str, list[str]]]
         "-DR123_USE_GNU_UINT128=0",
         *_just_var(root, "cc_includes"),
     ]
+    cccl_dir = Path(cuda_path) / "include" / "cccl"
+    if cccl_dir.is_dir():
+        flags.extend(["-isystem", str(cccl_dir)])
     sources = source_lists(root)
     cuda_sources = [
         source

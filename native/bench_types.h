@@ -10,7 +10,8 @@
 typedef enum {
   SQ_BACKEND_CPU = 0,
   SQ_BACKEND_CPU_AVX2 = 1,
-  SQ_BACKEND_CUDA = 2
+  SQ_BACKEND_CUDA = 2,
+  SQ_BACKEND_CPU_AVX2_UNORDERED = 3
 } sq_backend;
 
 /* The first four values are the CUDA driver's boundaries; host-host is the
@@ -35,6 +36,7 @@ typedef struct {
   double k1_ms;
   double k2_ms;
   double k3_ms;
+  double kernel_ms;
   double h2d_ms;
   double d2h_ms;
   double cpu_ms;
@@ -49,7 +51,8 @@ enum {
   SQ_BENCH_COLUMN_H2D = 1 << 3,
   SQ_BENCH_COLUMN_D2H = 1 << 4,
   SQ_BENCH_COLUMN_CPU = 1 << 5,
-  SQ_BENCH_COLUMN_CAPTURE = 1 << 6
+  SQ_BENCH_COLUMN_CAPTURE = 1 << 6,
+  SQ_BENCH_COLUMN_KERNEL = 1 << 7
 };
 
 /* Everything sq_bench_print_json needs; string fields are the wire names. */
@@ -75,6 +78,9 @@ typedef struct {
   size_t payload_bytes;
   const sq_bench_sample *samples;
   double capture_ms;
+  const char *record_sha256;
+  uint32_t scale_bits;
+  int has_record_digest;
 } sq_bench_result;
 
 #endif

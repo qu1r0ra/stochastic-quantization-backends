@@ -69,16 +69,12 @@ Pinned is compared with its pageable twin under the recorded claim rule.
 | Input | Bits | Path | Pinned vs pageable |
 |---|---:|---|---|
 | tensor_1024 | 4 | cuda-host-origin-pinned | 1.2× [1.15, 1.25]; faster; direction=True; magnitude=True |
-| tensor_1024 | 4 | cpu-gpu-origin-pinned | 1.2× [1.15, 1.25]; faster; direction=True; magnitude=True |
 | tensor_1024 | 4 | cuda-gpu-origin-pinned | 1.2× [1.15, 1.25]; faster; direction=True; magnitude=True |
 | tensor_1024 | 8 | cuda-host-origin-pinned | 1.2× [1.15, 1.25]; faster; direction=True; magnitude=True |
-| tensor_1024 | 8 | cpu-gpu-origin-pinned | 1.2× [1.15, 1.25]; faster; direction=True; magnitude=True |
 | tensor_1024 | 8 | cuda-gpu-origin-pinned | 1.2× [1.15, 1.25]; faster; direction=True; magnitude=True |
 | tensor_4096 | 4 | cuda-host-origin-pinned | 1.2× [1.15, 1.25]; faster; direction=True; magnitude=True |
-| tensor_4096 | 4 | cpu-gpu-origin-pinned | 1.2× [1.15, 1.25]; faster; direction=True; magnitude=True |
 | tensor_4096 | 4 | cuda-gpu-origin-pinned | 1.2× [1.15, 1.25]; faster; direction=True; magnitude=True |
 | tensor_4096 | 8 | cuda-host-origin-pinned | 1.2× [1.15, 1.25]; faster; direction=True; magnitude=True |
-| tensor_4096 | 8 | cpu-gpu-origin-pinned | 1.2× [1.15, 1.25]; faster; direction=True; magnitude=True |
 | tensor_4096 | 8 | cuda-gpu-origin-pinned | 1.2× [1.15, 1.25]; faster; direction=True; magnitude=True |
 
 ## Boundary inversions
@@ -91,5 +87,4 @@ Pinned is compared with its pageable twin under the recorded claim rule.
 - ![F1](f1_time_vs_elements.png)
 - ![F2](f2_speedup_vs_elements.png)
 - ![F3](f3_stage_breakdown.png)
-- ![F4](f4_graph_vs_resident.png)
 - ![BANDWIDTH](appendix_bandwidth.png)

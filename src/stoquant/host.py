@@ -15,13 +15,14 @@ from typing import Any
 
 from stoquant.provenance import collect_git_provenance, query_gpu_state
 
-# Every benchmark and probe process runs off physical core 0 (logical CPUs 0
-# and 1), which ran about 30% slower in the issue #30 diagnosis.
-EXCLUDED_LOGICAL_CPUS = (0, 1)
+# Core-0 exclusion was specific to a retired desktop host; neither PCSC platform
+# excludes logical CPUs 0 and 1.
+EXCLUDED_LOGICAL_CPUS: tuple[int, ...] = ()
 
 # Evidence runs require at least 4 GiB of available physical memory.
 MIN_AVAILABLE_PHYSICAL_BYTES = 4 * 1024**3
-# nvidia-smi clocks_event_reasons bits. GpuIdle is the only benign one.
+# nvidia-smi clocks_event_reasons bits. GpuIdle and ApplicationsClocksSetting
+# (used on managed A100 nodes) are benign.
 CLOCK_EVENT_REASONS = {
     0x1: "GpuIdle",
     0x2: "ApplicationsClocksSetting",
@@ -33,7 +34,7 @@ CLOCK_EVENT_REASONS = {
     0x80: "HwPowerBrakeSlowdown",
     0x100: "DisplayClockSetting",
 }
-BENIGN_CLOCK_EVENTS = 0x1
+BENIGN_CLOCK_EVENTS = 0x1 | 0x2
 
 
 def _checked_probe_output(proc: subprocess.CompletedProcess[str], name: str) -> str:
@@ -69,7 +70,7 @@ def uptime_seconds() -> float:
     return uptime
 
 
-def physical_memory_status() -> dict[str, int | float]:
+def physical_memory_status() -> dict[str, int | float | None]:
     """Return physical memory totals and used percentage for readiness."""
     if os.name == "nt":
 
@@ -97,8 +98,23 @@ def physical_memory_status() -> dict[str, int | float]:
         total_bytes = int(status.ullTotalPhys)
         available_bytes = int(status.ullAvailPhys)
     else:
-        total_bytes = int(os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE"))
-        available_bytes = int(os.sysconf("SC_AVPHYS_PAGES") * os.sysconf("SC_PAGE_SIZE"))
+        meminfo_total, meminfo_avail = _linux_meminfo_bytes()
+        cgroup_limit, cgroup_avail = _linux_cgroup_memory_bytes()
+        total_bytes = meminfo_total
+        if cgroup_limit is not None and cgroup_limit < total_bytes:
+            total_bytes = cgroup_limit
+        available_bytes = (
+            min(meminfo_avail, cgroup_avail) if cgroup_avail is not None else meminfo_avail
+        )
+        if total_bytes <= 0 or available_bytes < 0 or available_bytes > total_bytes:
+            raise ValueError("physical-memory probe returned invalid byte counts")
+        return {
+            "total_bytes": total_bytes,
+            "available_bytes": available_bytes,
+            "meminfo_available_bytes": meminfo_avail,
+            "cgroup_available_bytes": cgroup_avail,
+            "used_percent": (total_bytes - available_bytes) * 100.0 / total_bytes,
+        }
 
     if total_bytes <= 0 or available_bytes < 0 or available_bytes > total_bytes:
         raise ValueError("physical-memory probe returned invalid byte counts")
@@ -107,6 +123,47 @@ def physical_memory_status() -> dict[str, int | float]:
         "available_bytes": available_bytes,
         "used_percent": (total_bytes - available_bytes) * 100.0 / total_bytes,
     }
+
+
+def _linux_meminfo_bytes() -> tuple[int, int]:
+    meminfo = Path("/proc/meminfo")
+    if meminfo.is_file():
+        values: dict[str, int] = {}
+        for line in meminfo.read_text(encoding="utf-8", errors="replace").splitlines():
+            if ":" not in line:
+                continue
+            key, rest = line.split(":", 1)
+            parts = rest.strip().split()
+            if parts and parts[0].isdigit():
+                values[key] = int(parts[0]) * 1024
+        if "MemTotal" in values and "MemAvailable" in values:
+            return values["MemTotal"], values["MemAvailable"]
+    total_bytes = int(os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE"))
+    available_bytes = int(os.sysconf("SC_AVPHYS_PAGES") * os.sysconf("SC_PAGE_SIZE"))
+    return total_bytes, available_bytes
+
+
+def _linux_cgroup_memory_bytes() -> tuple[int | None, int | None]:
+    v2_max = Path("/sys/fs/cgroup/memory.max")
+    v2_cur = Path("/sys/fs/cgroup/memory.current")
+    if v2_max.is_file() and v2_cur.is_file():
+        raw_max = v2_max.read_text(encoding="utf-8").strip()
+        raw_cur = v2_cur.read_text(encoding="utf-8").strip()
+        if raw_max.isdigit() and raw_cur.isdigit():
+            limit = int(raw_max)
+            current = int(raw_cur)
+            return limit, max(0, limit - current)
+        return None, None
+    v1_max = Path("/sys/fs/cgroup/memory/memory.limit_in_bytes")
+    v1_cur = Path("/sys/fs/cgroup/memory/memory.usage_in_bytes")
+    if v1_max.is_file() and v1_cur.is_file():
+        raw_max = v1_max.read_text(encoding="utf-8").strip()
+        raw_cur = v1_cur.read_text(encoding="utf-8").strip()
+        if raw_max.isdigit() and raw_cur.isdigit():
+            limit = int(raw_max)
+            if limit < (1 << 60):
+                return limit, max(0, limit - int(raw_cur))
+    return None, None
 
 
 def list_processes(name: str) -> list[int]:
@@ -171,7 +228,33 @@ def query_hags() -> str:
     return str(value)
 
 
-def probe_readiness_facts(root: Path, git_prov: dict[str, Any] | None = None) -> dict[str, Any]:
+def probe_linux_load_context() -> dict[str, Any] | None:
+    """Record /proc/loadavg and vmstat 1 3 idle% as shared-node context (not a hard gate)."""
+    if os.name == "nt":
+        return None
+    context: dict[str, Any] = {}
+    loadavg = Path("/proc/loadavg")
+    if loadavg.is_file():
+        context["loadavg"] = loadavg.read_text(encoding="utf-8").strip()
+    try:
+        proc = subprocess.run(["vmstat", "1", "3"], capture_output=True, text=True, check=False)
+        if proc.returncode == 0 and proc.stdout.strip():
+            lines = [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+            idles = []
+            for line in lines[2:]:
+                cols = line.split()
+                if len(cols) >= 15 and cols[14].isdigit():
+                    idles.append(int(cols[14]))
+            if idles:
+                context["vmstat_idle_percent"] = idles
+    except (subprocess.SubprocessError, OSError):
+        pass
+    return context or None
+
+
+def probe_readiness_facts(
+    root: Path, git_prov: dict[str, Any] | None = None, pci_bus_id: str | None = None
+) -> dict[str, Any]:
     """Gather the machine facts the readiness check judges, plus context it only records."""
     probe_failures: dict[str, str] = {}
     context_probe_failures: dict[str, str] = {}
@@ -184,7 +267,11 @@ def probe_readiness_facts(root: Path, git_prov: dict[str, Any] | None = None) ->
             probe_failures[name] = f"{type(error).__name__}: {detail}"
             return fallback
 
-    gpu_state = probe("query_gpu_state", query_gpu_state, {})
+    gpu_state = probe(
+        "query_gpu_state",
+        (lambda: query_gpu_state(pci_bus_id=pci_bus_id)) if pci_bus_id else query_gpu_state,
+        {},
+    )
     if not isinstance(gpu_state, dict):
         probe_failures["query_gpu_state"] = "returned an unparseable result"
         gpu_state = {}
@@ -207,6 +294,9 @@ def probe_readiness_facts(root: Path, git_prov: dict[str, Any] | None = None) ->
         "power_plan": probe("query_power_plan", query_power_plan, "unavailable"),
         "hags_hwschmode": probe("query_hags", query_hags, "unavailable"),
     }
+    load_ctx = probe_linux_load_context()
+    if load_ctx is not None:
+        facts["host_load_context"] = load_ctx
     try:
         facts["uptime_seconds"] = uptime_seconds()
     except Exception as error:  # noqa: BLE001 - uptime is recorded context, not a readiness gate.
@@ -251,20 +341,25 @@ def check_readiness(facts: dict[str, Any]) -> list[str]:
     if facts["stoquant_pids"]:
         pids = ", ".join(str(pid) for pid in facts["stoquant_pids"])
         failures.append(f"stoquant already running (pid {pids})")
-    try:
-        reasons = int(facts["gpu_clock_event_reasons"], 16)
-    except (TypeError, ValueError):
-        reasons = None
-    if reasons is None:
-        if "query_gpu_state" not in failed_probe_names:
-            failures.append(
-                "host probe failed: query_gpu_state: GPU clock-event reasons unavailable"
-            )
-    else:
-        active = reasons & ~BENIGN_CLOCK_EVENTS
-        if active:
-            names = [name for bit, name in CLOCK_EVENT_REASONS.items() if active & bit]
-            failures.append(f"GPU clock-event reasons active: {', '.join(names) or hex(active)}")
+    raw_reasons = facts.get("gpu_clock_event_reasons")
+    mig_na = isinstance(raw_reasons, str) and raw_reasons.strip() in {"[N/A]", "N/A"}
+    if not mig_na:
+        try:
+            reasons = int(raw_reasons, 16) if isinstance(raw_reasons, str) else None
+        except (TypeError, ValueError):
+            reasons = None
+        if reasons is None:
+            if "query_gpu_state" not in failed_probe_names:
+                failures.append(
+                    "host probe failed: query_gpu_state: GPU clock-event reasons unavailable"
+                )
+        else:
+            active = reasons & ~BENIGN_CLOCK_EVENTS
+            if active:
+                names = [name for bit, name in CLOCK_EVENT_REASONS.items() if active & bit]
+                failures.append(
+                    f"GPU clock-event reasons active: {', '.join(names) or hex(active)}"
+                )
     return failures
 
 
@@ -322,14 +417,142 @@ def process_affinity(mask: int) -> Iterator[None]:
         set_process_affinity(previous)
 
 
+def parse_cpulist(text: str) -> set[int]:
+    """Parse a Linux cpulist string such as '0-3,8,10-11' into a set of CPU IDs."""
+    cpus: set[int] = set()
+    for part in text.strip().split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if "-" in part:
+            lo_s, hi_s = part.split("-", 1)
+            cpus.update(range(int(lo_s), int(hi_s) + 1))
+        else:
+            cpus.add(int(part))
+    return cpus
+
+
+def parse_affinity_mask(spec: str | int, available_mask: int) -> int:
+    """Parse an explicit affinity mask (hex/int, 'default', or 'even-logical-cpus')."""
+    if isinstance(spec, int):
+        mask = spec
+    else:
+        cleaned = spec.strip().lower()
+        if cleaned == "default":
+            return available_mask
+        if cleaned == "even-logical-cpus":
+            mask = sum(
+                1 << cpu
+                for cpu in range(available_mask.bit_length())
+                if (available_mask >> cpu) & 1 and cpu % 2 == 0
+            )
+        else:
+            mask = int(cleaned, 0)
+    mask &= available_mask
+    if mask == 0:
+        raise RuntimeError(
+            f"affinity mask {spec!r} leaves no logical CPUs in {hex(available_mask)}"
+        )
+    return mask
+
+
+def _sysfs_pci_candidates(pci_bus_id: str) -> list[str]:
+    lowered = pci_bus_id.strip().lower()
+    candidates = []
+    # nvidia-smi emits 8-hex-digit domains (00000000:d8:00.0); sysfs uses 4-digit (0000:d8:00.0).
+    if len(lowered) >= 9 and lowered.startswith("0000") and lowered[8] == ":":
+        candidates.append(lowered[4:])
+    candidates.append(lowered)
+    return candidates
+
+
+def resolve_linux_gpu_numa_affinity(
+    pci_bus_id: str | None, inherited_mask: int
+) -> tuple[int, dict[str, Any]]:
+    """Intersect GPU-local NUMA node CPUs with inherited cpuset; fall back cleanly."""
+    info: dict[str, Any] = {
+        "pci_bus_id": pci_bus_id,
+        "numa_node": None,
+        "fallback": None,
+    }
+    if os.name == "nt" or not pci_bus_id:
+        return inherited_mask, info
+    numa_path: Path | None = None
+    for cand in _sysfs_pci_candidates(pci_bus_id):
+        path = Path("/sys/bus/pci/devices") / cand / "numa_node"
+        if path.is_file():
+            numa_path = path
+            break
+    if numa_path is None:
+        info["fallback"] = "sysfs numa_node file not found; kept inherited cpuset"
+        return inherited_mask, info
+    try:
+        node_id = int(numa_path.read_text(encoding="utf-8").strip())
+    except ValueError:
+        info["fallback"] = "unparseable numa_node; kept inherited cpuset"
+        return inherited_mask, info
+    info["numa_node"] = node_id
+    if node_id < 0:
+        info["fallback"] = f"numa_node={node_id} (< 0); kept inherited cpuset"
+        return inherited_mask, info
+    cpulist_path = Path(f"/sys/devices/system/node/node{node_id}/cpulist")
+    if not cpulist_path.is_file():
+        info["fallback"] = f"node{node_id} cpulist missing; kept inherited cpuset"
+        return inherited_mask, info
+    node_cpus = parse_cpulist(cpulist_path.read_text(encoding="utf-8"))
+    node_mask = sum(1 << cpu for cpu in node_cpus)
+    intersected = inherited_mask & node_mask
+    if intersected == 0:
+        info["fallback"] = f"node{node_id} has no overlap with inherited cpuset; kept inherited"
+        return inherited_mask, info
+    return intersected, info
+
+
 @contextlib.contextmanager
-def benchmark_process_affinity() -> Iterator[dict[str, Any]]:
-    """Apply the benchmark core-exclusion policy and expose its recorded state."""
+def benchmark_process_affinity(
+    *,
+    affinity_mask: str | int | None = None,
+    pci_bus_id: str | None = None,
+) -> Iterator[dict[str, Any]]:
+    """Apply explicit affinity or Linux GPU-local NUMA affinity; never excludes core 0."""
     previous_mask = get_process_affinity()
-    mask = affinity_mask_excluding(EXCLUDED_LOGICAL_CPUS, previous_mask)
-    with process_affinity(mask):
-        yield {
-            "excluded_logical_cpus": EXCLUDED_LOGICAL_CPUS,
-            "mask": mask,
-            "previous_mask": previous_mask,
-        }
+    numa_info: dict[str, Any] | None = None
+    if affinity_mask is not None:
+        mask = parse_affinity_mask(affinity_mask, previous_mask)
+    elif os.name != "nt" and pci_bus_id:
+        mask, numa_info = resolve_linux_gpu_numa_affinity(pci_bus_id, previous_mask)
+    else:
+        mask = previous_mask
+
+    prev_omp_bind = os.environ.get("OMP_PROC_BIND")
+    prev_omp_places = os.environ.get("OMP_PLACES")
+    set_omp = os.name != "nt"
+    if set_omp:
+        os.environ["OMP_PROC_BIND"] = "close"
+        os.environ["OMP_PLACES"] = "cores"
+    try:
+        with process_affinity(mask):
+            yield {
+                "excluded_logical_cpus": EXCLUDED_LOGICAL_CPUS,
+                "mask": mask,
+                "previous_mask": previous_mask,
+                "requested_affinity_mask": str(affinity_mask)
+                if affinity_mask is not None
+                else None,
+                **({"numa": numa_info} if numa_info is not None else {}),
+                **(
+                    {"omp_env": {"OMP_PROC_BIND": "close", "OMP_PLACES": "cores"}}
+                    if set_omp
+                    else {}
+                ),
+            }
+    finally:
+        if set_omp:
+            if prev_omp_bind is None:
+                os.environ.pop("OMP_PROC_BIND", None)
+            else:
+                os.environ["OMP_PROC_BIND"] = prev_omp_bind
+            if prev_omp_places is None:
+                os.environ.pop("OMP_PLACES", None)
+            else:
+                os.environ["OMP_PLACES"] = prev_omp_places

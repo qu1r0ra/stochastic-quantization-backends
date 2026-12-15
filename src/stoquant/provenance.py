@@ -23,6 +23,15 @@ GPU_STATE_FIELDS = (
     "power.draw",
     "clocks_event_reasons.active",
 )
+GPU_STATE_FIELDS_LEGACY = (
+    "pstate",
+    "clocks.sm",
+    "clocks.mem",
+    "clocks.max.sm",
+    "temperature.gpu",
+    "power.draw",
+    "clocks_throttle_reasons.active",
+)
 BUILD_RECIPE = "build-cuda"
 
 
@@ -221,52 +230,113 @@ def strip_compile_io(tokens: Sequence[str]) -> list[str]:
     return kept
 
 
-def query_gpu_state() -> dict[str, str]:
-    """Record the GPU's clock, power, and thermal state at one instant."""
+def _nvidia_smi_query(fields: Sequence[str], pci_bus_id: str | None = None) -> list[str] | None:
+    cmd = ["nvidia-smi"]
+    if pci_bus_id:
+        cmd += ["-i", pci_bus_id]
+    cmd += [f"--query-gpu={','.join(fields)}", "--format=csv,noheader"]
     try:
-        proc = subprocess.run(
-            [
-                "nvidia-smi",
-                f"--query-gpu={','.join(GPU_STATE_FIELDS)}",
-                "--format=csv,noheader",
-            ],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
     except (subprocess.SubprocessError, OSError):
-        return {"status": "unavailable"}
+        return None
     if proc.returncode != 0 or not proc.stdout.strip():
-        return {"status": "unavailable"}
+        return None
     values = [v.strip() for v in proc.stdout.strip().splitlines()[0].split(",")]
-    if len(values) != len(GPU_STATE_FIELDS):
-        return {"status": "unparsed", "raw": proc.stdout.strip()}
-    state: dict[str, str] = dict(zip(GPU_STATE_FIELDS, values, strict=True))
-    state["captured_at_utc"] = datetime.now(UTC).isoformat()
-    return state
+    return values if len(values) == len(fields) else None
 
 
-def collect_hardware_and_toolchain(root: Path) -> dict[str, Any]:
+def query_gpu_state(pci_bus_id: str | None = None) -> dict[str, str]:
+    """Record the GPU's clock, power, and thermal state at one instant."""
+    values = _nvidia_smi_query(GPU_STATE_FIELDS, pci_bus_id=pci_bus_id)
+    if values is not None:
+        state: dict[str, str] = dict(zip(GPU_STATE_FIELDS, values, strict=True))
+        state["captured_at_utc"] = datetime.now(UTC).isoformat()
+        return state
+    legacy = _nvidia_smi_query(GPU_STATE_FIELDS_LEGACY, pci_bus_id=pci_bus_id)
+    if legacy is not None:
+        state = dict(zip(GPU_STATE_FIELDS, legacy, strict=True))
+        state["clock_reason_source"] = "clocks_throttle_reasons.active"
+        state["captured_at_utc"] = datetime.now(UTC).isoformat()
+        return state
+    return {"status": "unavailable"}
+
+
+def _linux_cpu_model() -> str | None:
+    cpuinfo = Path("/proc/cpuinfo")
+    if not cpuinfo.is_file():
+        return None
+    for line in cpuinfo.read_text(encoding="utf-8", errors="replace").splitlines():
+        if line.lower().startswith("model name") and ":" in line:
+            return line.split(":", 1)[1].strip()
+    return None
+
+
+def _os_version_string() -> str:
+    if os.name != "nt":
+        os_release = Path("/etc/os-release")
+        if os_release.is_file():
+            for line in os_release.read_text(encoding="utf-8", errors="replace").splitlines():
+                if line.startswith("PRETTY_NAME="):
+                    return line.split("=", 1)[1].strip().strip('"')
+    return platform.platform()
+
+
+def _linux_numa_topology() -> dict[str, Any] | None:
+    if os.name == "nt":
+        return None
+    node_root = Path("/sys/devices/system/node")
+    if not node_root.is_dir():
+        return None
+    nodes: dict[str, str] = {}
+    for entry in sorted(node_root.iterdir()):
+        if entry.is_dir() and entry.name.startswith("node") and entry.name[4:].isdigit():
+            cpulist = entry / "cpulist"
+            if cpulist.is_file():
+                nodes[entry.name] = cpulist.read_text(encoding="utf-8").strip()
+    return {"nodes": nodes} if nodes else None
+
+
+def collect_hardware_and_toolchain(root: Path, pci_bus_id: str | None = None) -> dict[str, Any]:
     # Host CPU
-    host_cpu = platform.processor() or os.environ.get("PROCESSOR_IDENTIFIER") or platform.machine()
+    host_cpu = (
+        (_linux_cpu_model() if os.name != "nt" else None)
+        or platform.processor()
+        or os.environ.get("PROCESSOR_IDENTIFIER")
+        or platform.machine()
+    )
 
-    # GPU name, compute cap, driver
+    # GPU name, compute cap, driver, PCIe, power limit, MIG
     gpu_name = "unknown"
     driver_version = "unknown"
     compute_cap = "unknown"
-    try:
-        smi_out = subprocess.run(
-            ["nvidia-smi", "--query-gpu=name,driver_version,compute_cap", "--format=csv,noheader"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if smi_out.returncode == 0 and smi_out.stdout.strip():
-            parts = [p.strip() for p in smi_out.stdout.strip().splitlines()[0].split(",")]
-            if len(parts) >= 3:
-                gpu_name, driver_version, compute_cap = parts[0], parts[1], parts[2]
-    except (subprocess.SubprocessError, OSError, IndexError):
-        pass
+    pcie_gen_max = "unknown"
+    pcie_width_max = "unknown"
+    power_limit = "unknown"
+    mig_mode = "unknown"
+    gpu_fields = (
+        "name",
+        "driver_version",
+        "compute_cap",
+        "pcie.link.gen.max",
+        "pcie.link.width.max",
+        "power.limit",
+        "mig.mode.current",
+    )
+    parts = _nvidia_smi_query(gpu_fields, pci_bus_id=pci_bus_id)
+    if parts is not None:
+        (
+            gpu_name,
+            driver_version,
+            compute_cap,
+            pcie_gen_max,
+            pcie_width_max,
+            power_limit,
+            mig_mode,
+        ) = parts
+    else:
+        basic = _nvidia_smi_query(("name", "driver_version", "compute_cap"), pci_bus_id=pci_bus_id)
+        if basic is not None:
+            gpu_name, driver_version, compute_cap = basic
 
     # CUDA toolkit version
     cuda_toolkit = "unknown"
@@ -318,11 +388,19 @@ def collect_hardware_and_toolchain(root: Path) -> dict[str, Any]:
     except (subprocess.SubprocessError, OSError):
         pass
 
+    numa = _linux_numa_topology()
     return {
         "hardware": {
             "gpu_name": gpu_name,
             "compute_capability": compute_cap,
             "host_cpu": host_cpu,
+            "os_version": _os_version_string(),
+            "pcie_gen_max": pcie_gen_max,
+            "pcie_width_max": pcie_width_max,
+            "power_limit": power_limit,
+            "mig_mode": mig_mode,
+            **({"pci_bus_id": pci_bus_id} if pci_bus_id else {}),
+            **({"numa_topology": numa} if numa is not None else {}),
         },
         "toolkit_and_driver": {
             "cuda_toolkit": cuda_toolkit,

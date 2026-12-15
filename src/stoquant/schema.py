@@ -26,6 +26,8 @@ class SummaryRow(TypedDict):
     trials: int | str
     median_ms: str
     iqr_ms: str
+    k1_median_ms: str
+    kernel_median_ms: str
     trial_median_min_ms: str
     trial_median_max_ms: str
     spread_ratio: str
@@ -60,6 +62,8 @@ SUMMARY_FIELDS = [
     "trials",
     "median_ms",
     "iqr_ms",
+    "k1_median_ms",
+    "kernel_median_ms",
     "trial_median_min_ms",
     "trial_median_max_ms",
     "spread_ratio",

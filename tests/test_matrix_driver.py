@@ -9,7 +9,6 @@ from _bench_test_support import CUDA_TEST, READY_FACTS, ROOT
 from stoquant import cli as matrix_cli
 from stoquant.design import (
     DEFAULT_COUNTS,
-    DEFAULT_TRIALS,
     build_paths,
     case_order,
     trial_orders,
@@ -55,7 +54,7 @@ def test_driver_cpu_only_produces_valid_snapshot(tmp_path):
     assert manifest["build_stamp"]["binary_sha256"]
     assert manifest["transfer_policies"] == ["pageable"]
     assert manifest["matrix_parameters"]["paths"] == ["cpu-comparator"]
-    assert manifest["matrix_parameters"]["k1"] == "reference"
+    assert manifest["matrix_parameters"]["k1"] == "optimized"
     assert manifest["matrix_parameters"]["trial_design"] == "all-permutations"
     assert len(manifest["cases"]) == 2  # 1 size * 2 bit widths * 1 CPU path
     assert manifest["all_cases_passed"] is True
@@ -70,6 +69,7 @@ def test_driver_cpu_only_produces_valid_snapshot(tmp_path):
     assert conditions["evidence"] is (not manifest["git_provenance"]["git_dirty"])
     assert set(manifest["statistics_method"]["claim_rules"]) == {
         "verdict",
+        "c2_verdict",
         "direction_supported",
         "magnitude_supported",
         "claim_supported_rev2",
@@ -105,7 +105,7 @@ def test_optimized_k1_reaches_all_cuda_paths_and_is_recorded(tmp_path):
         transfer_policies=["pageable", "pinned"],
         warmups=1,
         reps=2,
-        trials=10,
+        trials=22,
         gpu_warmup_seconds=0,
         case_warmup_seconds=0,
         in_process_warmup_seconds=0,
@@ -119,11 +119,16 @@ def test_optimized_k1_reaches_all_cuda_paths_and_is_recorded(tmp_path):
     assert manifest["probe_build_stamp"]["recipe"] == "build-stream-probe"
     assert manifest["probe_build_stamp"]["binary_sha256"]
     assert manifest["device"]
-    assert len(manifest["matrix_parameters"]["paths"]) == 10
+    assert len(manifest["matrix_parameters"]["paths"]) == 11
     assert manifest["all_cases_passed"] is True
     for case_id in manifest["cases"]:
         case = json.loads((snapshot / f"{case_id}.json").read_text(encoding="utf-8"))
-        expected = "optimized" if case["backend"] == "cuda" else None
+        if case["path_label"] == "cuda-resident-unordered":
+            expected = "unordered"
+        elif case["backend"] == "cuda":
+            expected = "optimized"
+        else:
+            expected = None
         assert case["configuration"]["k1"] == expected
 
 
@@ -180,7 +185,7 @@ def test_driver_tiny_matrix_produces_valid_snapshot(tmp_path):
     assert "2048" in gpu_state["warmup"]["workload"]
     assert gpu_state["after_warmup"] is not None
     params = manifest["matrix_parameters"]
-    assert params["k1"] == "reference"
+    assert params["k1"] == "optimized"
     assert params["case_order_seed"] == 7
     assert params["case_order"] == [
         {"count": c, "bits": b} for c, b in case_order([1024, 2048], [4, 8], 7)
@@ -196,15 +201,14 @@ def test_driver_tiny_matrix_produces_valid_snapshot(tmp_path):
     assert params["in_process_warmup_seconds"] == 0.01
     assert len(params["trial_orders"]) == 2
     assert params["trial_orders"][0] != params["trial_orders"][1]
-    # Check that DEFAULT_TRIALS generates all 24 distinct orderings for the 4 paths
     assert params["paths"] == [
         "cpu-comparator",
         "cuda-resident",
-        "cuda-resident-graph",
+        "cuda-resident-unordered",
         "cuda-host-origin",
     ]
     assert params["trial_design"] == "all-permutations"
-    all_orders = trial_orders(build_paths(["cpu", "cuda"]), DEFAULT_TRIALS)
+    all_orders = trial_orders(build_paths(["cpu", "cuda"]), 24)
     assert len({tuple(o) for o in all_orders}) == 24
     method = manifest["statistics_method"]
     assert method["spread_threshold"] == 1.25
@@ -259,39 +263,36 @@ def test_driver_tiny_matrix_produces_valid_snapshot(tmp_path):
         assert case_data["timing_boundary"] in (
             "comparator",
             "resident",
-            "resident-graph",
             "host-origin",
         )
         expected_policy = "pageable" if case_data["timing_boundary"] == "host-origin" else "none"
         assert case_data["transfer_policy"] == expected_policy
-        assert case_data["path_label"] == f"{case_data['backend']}-{case_data['timing_boundary']}"
-        assert case_data["configuration"]["k1"] == (
-            "reference" if case_data["backend"] == "cuda" else None
+        is_unord = case_data["path_label"] == "cuda-resident-unordered"
+        if not is_unord:
+            assert (
+                case_data["path_label"] == f"{case_data['backend']}-{case_data['timing_boundary']}"
+            )
+        expected_k1 = (
+            "unordered" if is_unord else ("optimized" if case_data["backend"] == "cuda" else None)
         )
+        assert case_data["configuration"]["k1"] == expected_k1
         probe = case_data["in_process_warmup"]
         assert probe["target_seconds"] == 0.01
         assert probe["probe_warmup"] == 1
         assert probe["probe_reps"] == 2
         assert probe["probe_median_ms"] >= 0
         assert case_data["warmup"] == probe["warmup"] >= 1
-        warmup_by_case[(case_data["count"], case_data["bits"], case_data["timing_boundary"])] = (
+        warmup_by_case[(case_data["count"], case_data["bits"], case_data["path_label"])] = (
             case_data["warmup"]
         )
         assert case_data["reps"] == 2
         assert case_data["trials"] == 2
-        if case_data["timing_boundary"] == "resident-graph":
-            # The captured graph replays the base invocation on every run.
-            assert case_data["repetition_invocation_ids"] == [0, 0]
-            assert case_data["warmup_invocation_ids"] == compact_invocation_ids(
-                [0] * case_data["warmup"]
-            )
-        else:
-            assert case_data["repetition_invocation_ids"] == [0, 1]
-            assert case_data["warmup_invocation_ids"] == {
-                "first": 2,
-                "last": 1 + case_data["warmup"],
-                "count": case_data["warmup"],
-            }
+        assert case_data["repetition_invocation_ids"] == [0, 1]
+        assert case_data["warmup_invocation_ids"] == {
+            "first": 2,
+            "last": 1 + case_data["warmup"],
+            "count": case_data["warmup"],
+        }
         assert case_data["header_bytes"] == 20
         count = case_data["count"]
         assert case_data["payload_bytes"] == (count if case_data["bits"] == 8 else count // 2)
@@ -309,12 +310,8 @@ def test_driver_tiny_matrix_produces_valid_snapshot(tmp_path):
         for run in runs:
             assert len(run["samples_ms"]) == 2
             assert run["repetition_invocation_ids"] == case_data["repetition_invocation_ids"]
-            if case_data["timing_boundary"] == "resident-graph":
-                assert run["capture_and_instantiate_ms"] > 0
-                for k in ("k1_ms", "k2_ms", "k3_ms", "h2d_ms", "d2h_ms"):
-                    assert k not in run
-            elif case_data["backend"] == "cuda":
-                for k in ("k1_ms", "k2_ms", "k3_ms"):
+            if case_data["backend"] == "cuda":
+                for k in ("k1_ms", "k2_ms", "k3_ms", "kernel_ms"):
                     assert len(run[k]) == 2
                     assert all(s >= 0 for s in run[k])
             if case_data["timing_boundary"] == "host-origin":
@@ -325,10 +322,10 @@ def test_driver_tiny_matrix_produces_valid_snapshot(tmp_path):
                 assert "h2d_ms" not in run and "d2h_ms" not in run
 
         stages = case_data["stage_medians_ms"]
-        if case_data["backend"] == "cpu" or case_data["timing_boundary"] == "resident-graph":
+        if case_data["backend"] == "cpu":
             assert stages is None
         else:
-            expected = {"k1_ms", "k2_ms", "k3_ms", "other_ms"}
+            expected = {"k1_ms", "k2_ms", "k3_ms", "kernel_ms", "other_ms"}
             if case_data["timing_boundary"] == "host-origin":
                 expected |= {"h2d_ms", "d2h_ms"}
             assert set(stages) == expected
@@ -337,12 +334,15 @@ def test_driver_tiny_matrix_produces_valid_snapshot(tmp_path):
         assert stats is not None
         assert stats["median_ms"] >= 0
         assert stats["iqr_ms"] >= 0
-        assert stats["speedup_vs_cpu"] >= 0
+        if not is_unord:
+            assert stats["speedup_vs_cpu"] >= 0
         assert len(stats["trial_medians_ms"]) == 2
         assert stats["spread_ratio"] >= 1.0
         if case_data["backend"] == "cpu":
             assert stats["speedup_vs_cpu"] == 1.0
             assert stats["verdict"] == "comparator"
+        elif is_unord:
+            assert stats["verdict"] == "unordered-reference"
         else:
             assert stats["speedup_low"] <= stats["speedup_vs_cpu"] <= stats["speedup_high"]
             assert stats["verdict"] in ("faster", "slower", "inconclusive")
@@ -389,8 +389,9 @@ def test_driver_tiny_matrix_produces_valid_snapshot(tmp_path):
         assert row["correctness"] == "passed"
         assert float(row["median_ms"]) >= 0
         assert float(row["iqr_ms"]) >= 0
-        assert float(row["speedup_vs_c"]) >= 0
-        key = (int(row["count"]), int(row["bits"]), row["boundary"])
+        if row["path_label"] != "cuda-resident-unordered":
+            assert float(row["speedup_vs_c"]) >= 0
+        key = (int(row["count"]), int(row["bits"]), row["path_label"])
         assert int(row["warmup"]) == warmup_by_case[key]
 
 
@@ -402,10 +403,10 @@ def test_driver_extension_matrix_adds_gpu_origin_and_pinned_paths(tmp_path):
         output_dir=snapshot_dir,
         counts=[1024],
         bit_widths=[8],
-        backends=["cpu", "cuda"],
+        backends=["cpu", "cpu-avx2", "cuda"],
         warmups=1,
         reps=2,
-        trials=18,
+        trials=22,
         gpu_warmup_seconds=0.2,
         case_warmup_seconds=0.1,
         in_process_warmup_seconds=0.01,
@@ -418,21 +419,23 @@ def test_driver_extension_matrix_adds_gpu_origin_and_pinned_paths(tmp_path):
     params = manifest["matrix_parameters"]
     labels = [
         "cpu-comparator",
+        "cpu-avx2-optimized",
+        "cpu-avx2-unordered",
+        "cpu-avx2-gpu-origin",
+        "cpu-avx2-gpu-origin-pinned",
         "cuda-resident",
-        "cuda-resident-graph",
+        "cuda-resident-unordered",
         "cuda-host-origin",
         "cuda-host-origin-pinned",
-        "cpu-gpu-origin",
         "cuda-gpu-origin",
-        "cpu-gpu-origin-pinned",
         "cuda-gpu-origin-pinned",
     ]
     assert manifest["transfer_policies"] == ["pageable", "pinned"]
     assert params["paths"] == labels
     assert params["trial_design"] == "williams"
-    assert len(params["trial_orders"]) == 18
+    assert len(params["trial_orders"]) == 22
     assert manifest["all_cases_passed"] is True
-    assert len(manifest["cases"]) == 9
+    assert len(manifest["cases"]) == 11
 
     cases = {}
     for case_id in manifest["cases"]:
@@ -441,26 +444,35 @@ def test_driver_extension_matrix_adds_gpu_origin_and_pinned_paths(tmp_path):
     assert sorted(cases) == sorted(labels)
     assert cases["cuda-host-origin-pinned"]["transfer_policy"] == "pinned"
     assert cases["cuda-host-origin-pinned"]["timing_boundary"] == "host-origin"
-    assert cases["cpu-gpu-origin"]["case_id"] == "case_cpu_gpu-origin_bits8_n1024"
+    assert cases["cpu-avx2-gpu-origin"]["case_id"] == "case_cpu-avx2_gpu-origin_bits8_n1024"
     for case in cases.values():
         assert case["correctness"]["status"] == "passed"
         assert case["correctness"]["byte_identical_to_compress"] is True
-        assert len(case["trial_runs"]) == 18
-    assert set(cases["cpu-gpu-origin"]["stage_medians_ms"]) == {"d2h_ms", "cpu_ms", "other_ms"}
+        assert len(case["trial_runs"]) == 22
+    assert set(cases["cpu-avx2-gpu-origin"]["stage_medians_ms"]) == {
+        "k1_ms",
+        "d2h_ms",
+        "cpu_ms",
+        "other_ms",
+    }
     assert set(cases["cuda-gpu-origin-pinned"]["stage_medians_ms"]) == {
         "k1_ms",
         "k2_ms",
         "k3_ms",
+        "kernel_ms",
         "d2h_ms",
         "other_ms",
     }
     stats = {label: case["statistics"] for label, case in cases.items()}
-    assert stats["cuda-gpu-origin"]["baseline"] == "cpu-gpu-origin"
-    assert stats["cuda-gpu-origin-pinned"]["baseline"] == "cpu-gpu-origin-pinned"
-    assert stats["cpu-gpu-origin-pinned"]["baseline"] == "cpu-comparator"
+    assert stats["cuda-gpu-origin"]["baseline"] == "cpu-avx2-gpu-origin"
+    assert stats["cuda-gpu-origin-pinned"]["baseline"] == "cpu-avx2-gpu-origin-pinned"
+    assert stats["cpu-avx2-gpu-origin-pinned"]["baseline"] == "cpu-avx2-optimized"
     assert "vs_pageable" in stats["cuda-host-origin-pinned"]
-    assert "vs_pageable" in stats["cpu-gpu-origin-pinned"]
+    assert "vs_pageable" in stats["cpu-avx2-gpu-origin-pinned"]
     assert stats["cuda-gpu-origin"]["vs_comparator"]["descriptive"] is True
+    assert "c2_identity_cost" in stats["cpu-avx2-optimized"]
+    assert "c2_identity_cost" in stats["cuda-resident"]
+    assert "k1_overhead_share" in stats["cuda-host-origin"]
 
     with (snapshot_dir / manifest["summary_csv"]).open(encoding="utf-8") as f:
         reader = csv.DictReader(f)
@@ -473,12 +485,14 @@ def test_driver_extension_matrix_adds_gpu_origin_and_pinned_paths(tmp_path):
         "none",
         "pageable",
         "pinned",
-        "pageable",
+        "none",
+        "none",
         "pageable",
         "pinned",
+        "pageable",
         "pinned",
     ]
-    assert rows[6]["baseline"] == "cpu-gpu-origin"
+    assert rows[9]["baseline"] == "cpu-avx2-gpu-origin"
 
 
 @CUDA_TEST

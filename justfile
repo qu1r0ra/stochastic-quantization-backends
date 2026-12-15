@@ -42,18 +42,18 @@ cuda_arch := env("CUDA_ARCH", "native")
 # host build can put -DSQ_ENABLE_CUDA ahead of them.
 cl_includes := "/Inative /Ithird_party/random123/include"
 cc_includes := "-Inative -Ithird_party/random123/include"
-cl_strict_flags := "/W4 /WX /std:c11 /fp:strict /D_CRT_SECURE_NO_WARNINGS"
+cl_strict_flags := "/W4 /WX /std:c11 /fp:precise /D_CRT_SECURE_NO_WARNINGS"
 cl_test_flags := "/nologo " + cl_strict_flags
 cl_asan_flags := cl_test_flags + " /fsanitize=address /Zi"
 cl_host_flags := "/nologo /O2 " + cl_strict_flags
 cc_strict_flags := "-std=c11 -Wall -Wextra -Werror -ffp-contract=off"
 cc_host_flags := "-O2 " + cc_strict_flags
-nvcc_flags := "-O2 -arch=" + cuda_arch + " " + cc_includes
+nvcc_flags := "-O2 -std=c++17 -arch=" + cuda_arch + " " + cc_includes
 # Host warnings are errors through nvcc too. C4068 is the unknown-pragma warning
 # for the nvcc diag_suppress pragmas in Random123/array.h.
-nvcc_warn_flags := if os() == "windows" { "--Werror all-warnings -Xcompiler /W4 -Xcompiler /WX -Xcompiler /wd4068" } else { "--Werror all-warnings" }
+nvcc_warn_flags := if os() == "windows" { "--Werror all-warnings -Xcompiler /Zc:preprocessor -Xcompiler /W4 -Xcompiler /WX -Xcompiler /wd4068" } else { "--Werror all-warnings" }
 nvcc_fp_flags := "--fmad=false --ftz=false --prec-div=true --prec-sqrt=true"
-native_host_sources := "native/main.c native/cli.c native/bench_report.c native/sq_status.c native/codec.c native/quantizer.c native/rng_cpu.c native/cpu_compress.c"
+native_host_sources := "native/main.c native/cli.c native/bench_report.c native/sq_status.c native/codec.c native/quantizer.c native/rng_cpu.c native/cpu_compress.c native/sha256.c"
 native_avx2_sources := "native/quantizer_avx2.c"
 native_cuda_sources := "native/quantizer_cuda.cu"
 native_rng_sources := "native/rng_cpu.c native/rng_cuda.cu tests/test_rng.c"

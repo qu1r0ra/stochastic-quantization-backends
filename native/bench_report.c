@@ -11,6 +11,9 @@ static double sample_wall(const sq_bench_sample *sample) {
 static double sample_k1(const sq_bench_sample *sample) { return sample->k1_ms; }
 static double sample_k2(const sq_bench_sample *sample) { return sample->k2_ms; }
 static double sample_k3(const sq_bench_sample *sample) { return sample->k3_ms; }
+static double sample_kernel(const sq_bench_sample *sample) {
+  return sample->kernel_ms;
+}
 static double sample_h2d(const sq_bench_sample *sample) {
   return sample->h2d_ms;
 }
@@ -32,6 +35,7 @@ static const column_row column_table[] = {
     {SQ_BENCH_COLUMN_K1, "k1_ms", sample_k1},
     {SQ_BENCH_COLUMN_K2, "k2_ms", sample_k2},
     {SQ_BENCH_COLUMN_K3, "k3_ms", sample_k3},
+    {SQ_BENCH_COLUMN_KERNEL, "kernel_ms", sample_kernel},
     {SQ_BENCH_COLUMN_H2D, "h2d_ms", sample_h2d},
     {SQ_BENCH_COLUMN_D2H, "d2h_ms", sample_d2h},
     {SQ_BENCH_COLUMN_CPU, "cpu_ms", sample_cpu},
@@ -110,6 +114,10 @@ void sq_bench_print_json(const sq_bench_result *result) {
   }
   if ((result->columns & SQ_BENCH_COLUMN_CAPTURE) != 0) {
     printf(",\"capture_and_instantiate_ms\":%.6f", result->capture_ms);
+  }
+  if (result->has_record_digest && result->record_sha256 != NULL) {
+    printf(",\"record_sha256\":\"%s\",\"scale_bits_hex\":\"0x%08x\"",
+           result->record_sha256, (unsigned int)result->scale_bits);
   }
   printf(",\"header_bytes\":%d,\"payload_bytes\":%llu}\n", SQ_HEADER_SIZE,
          (unsigned long long)result->payload_bytes);
