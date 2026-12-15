@@ -260,18 +260,6 @@ sq_status sq_avx2_compute_scale_with_workspace(const float *values,
   return SQ_OK;
 }
 
-/* Eight independent lane accumulators so both MSVC and GCC vectorize the inner
-   sum-of-squares loop without floating-point reassociation. */
-static void accumulate_unordered_lanes(const float *restrict chunk,
-                                       float *restrict acc, float max_abs) {
-  int lane;
-
-  for (lane = 0; lane < 8; lane++) { /* avx2-hot */
-    float ratio = fabsf(chunk[lane]) / max_abs;
-    acc[lane] = acc[lane] + ratio * ratio;
-  }
-}
-
 sq_status sq_avx2_compute_scale_unordered(const float *values, size_t count,
                                           float *scale, int threads) {
   uint32_t max_bits;
@@ -305,8 +293,14 @@ sq_status sq_avx2_compute_scale_unordered(const float *values, size_t count,
 
     unit_range(count, omp_get_thread_num(), omp_get_num_threads(), &begin,
                &end);
+    /* Eight independent lane accumulators held across the slice so both MSVC
+       and GCC vectorize the sum-of-squares loop without floating-point
+       reassociation. */
     for (i = begin; i + 8 <= end; i += 8) {
-      accumulate_unordered_lanes(values + i, acc, max_abs);
+      for (lane = 0; lane < 8; lane++) { /* avx2-hot */
+        float ratio = fabsf(values[i + lane]) / max_abs;
+        acc[lane] = acc[lane] + ratio * ratio;
+      }
     }
     for (lane = 0; lane < 8; lane++) {
       local += acc[lane];

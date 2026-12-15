@@ -390,7 +390,8 @@ static sq_status bench_cpu_gpu_origin(
     status = sq_cpu_compress_timed(
         backend, bits, landing, count, seed, tensor_id, current_invocation,
         scale_seen, prescribed_scale, prescribed_words, threads, workspace,
-        record, backend == SQ_BACKEND_CPU_AVX2 ? &k1_ms : NULL);
+        record, &clock_frequency,
+        backend == SQ_BACKEND_CPU_AVX2 ? &k1_ms : NULL);
     if (status != SQ_OK) {
       goto done;
     }
@@ -577,7 +578,7 @@ static sq_status bench_file(int argc, char **argv) {
           options.backend, (uint8_t)bits, values, count, seed, tensor_id,
           current_invocation, scale_seen, prescribed_scale,
           words_path != NULL ? words : NULL, threads, &cpu_workspace, record,
-          record_k1 ? &k1_ms : NULL);
+          &clock_frequency, record_k1 ? &k1_ms : NULL);
       if (status != SQ_OK) {
         goto done;
       }

@@ -27,9 +27,6 @@ def test_passing_unbaselined_case_keeps_measured_summary_values(tmp_path):
             "trial_median_min_ms": 1.1,
             "trial_median_max_ms": 1.4,
             "spread_ratio": 1.27,
-            "spread_p90_p10": 1.1,
-            "stable": True,
-            "unstable_rev2": True,
         },
     }
 

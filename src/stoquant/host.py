@@ -15,7 +15,7 @@ from typing import Any
 
 from stoquant.provenance import collect_git_provenance, query_gpu_state
 
-# Core-0 exclusion was specific to a retired desktop host; neither PCSC platform
+# Core-0 exclusion was specific to a retired desktop host; neither benchmark platform
 # excludes logical CPUs 0 and 1.
 EXCLUDED_LOGICAL_CPUS: tuple[int, ...] = ()
 
@@ -166,6 +166,12 @@ def _linux_cgroup_memory_bytes() -> tuple[int | None, int | None]:
     return None, None
 
 
+def _without_self(pids: list[int]) -> list[int]:
+    """Drop this process and its parent: a console-script launcher shares the name."""
+    own = {os.getpid(), os.getppid()}
+    return [pid for pid in pids if pid not in own]
+
+
 def list_processes(name: str) -> list[int]:
     if os.name == "nt":
         script = (
@@ -185,7 +191,7 @@ def list_processes(name: str) -> list[int]:
         ids = _parse_json_array(output, "list_processes")
         if any(type(pid) is not int or pid <= 0 for pid in ids):
             raise RuntimeError("list_processes returned an unparseable process ID")
-        return ids
+        return _without_self(ids)
     else:
         proc = subprocess.run(["pgrep", "-x", name], capture_output=True, text=True, check=False)
         if proc.returncode == 1 and not proc.stderr.strip() and not proc.stdout.strip():
@@ -194,7 +200,7 @@ def list_processes(name: str) -> list[int]:
     pids = output.split()
     if any(not pid.isdecimal() for pid in pids):
         raise RuntimeError(f"list_processes returned unparseable output: {output.strip()!r}")
-    return [int(pid) for pid in pids]
+    return _without_self([int(pid) for pid in pids])
 
 
 def query_power_plan() -> str:
@@ -514,13 +520,19 @@ def benchmark_process_affinity(
     affinity_mask: str | int | None = None,
     pci_bus_id: str | None = None,
 ) -> Iterator[dict[str, Any]]:
-    """Apply explicit affinity or Linux GPU-local NUMA affinity; never excludes core 0."""
+    """Apply explicit affinity or Linux GPU-local NUMA affinity; never excludes core 0.
+
+    No mask, or 'default', on Linux with a PCI bus id selects the GPU-local NUMA mask.
+    """
     previous_mask = get_process_affinity()
     numa_info: dict[str, Any] | None = None
-    if affinity_mask is not None:
-        mask = parse_affinity_mask(affinity_mask, previous_mask)
-    elif os.name != "nt" and pci_bus_id:
+    default_requested = affinity_mask is None or (
+        isinstance(affinity_mask, str) and affinity_mask.strip().lower() == "default"
+    )
+    if os.name != "nt" and pci_bus_id and default_requested:
         mask, numa_info = resolve_linux_gpu_numa_affinity(pci_bus_id, previous_mask)
+    elif affinity_mask is not None:
+        mask = parse_affinity_mask(affinity_mask, previous_mask)
     else:
         mask = previous_mask
 

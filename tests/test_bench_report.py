@@ -501,7 +501,7 @@ def test_publication_report_includes_extensions_and_bandwidth(tmp_path, monkeypa
     assert "cuda-gpu-origin-pinned" in report
     assert "cpu-gpu-origin-pinned" in report
     assert "Pinned vs pageable" in report
-    assert "direction and magnitude vetoed" in report
+    assert "direction vetoed" in report
     assert "| dense | 2 | 40 | 2 |" in report
 
     second = tmp_path / "second"

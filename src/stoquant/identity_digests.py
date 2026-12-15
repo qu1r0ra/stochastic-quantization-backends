@@ -15,7 +15,12 @@ from stoquant.inputs import (
     DEFAULT_INPUT_SEED,
     generate_family_inputs,
 )
-from stoquant.provenance import collect_git_provenance, collect_hardware_and_toolchain, find_binary
+from stoquant.provenance import (
+    collect_git_provenance,
+    collect_hardware_and_toolchain,
+    find_binary,
+    query_device_attributes,
+)
 from stoquant.runner import (
     DEFAULT_COMPRESSION_SEED,
     REAL_BENCH_PROCESS,
@@ -77,7 +82,11 @@ def run_identity_digests(
     git_prov = collect_git_provenance(root)
     if binary is None:
         binary = find_binary(root, require_cuda=include_cuda, git_prov=git_prov).path
-    toolchain = collect_hardware_and_toolchain(root)
+    pci_bus_id: str | None = None
+    if include_cuda:
+        raw_bus = query_device_attributes(root, git_prov=git_prov).attributes.get("pci_bus_id")
+        pci_bus_id = raw_bus if isinstance(raw_bus, str) and raw_bus else None
+    toolchain = collect_hardware_and_toolchain(root, pci_bus_id=pci_bus_id)
 
     records: list[dict[str, Any]] = []
     all_matched = True

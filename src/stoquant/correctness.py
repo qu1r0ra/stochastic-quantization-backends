@@ -44,24 +44,26 @@ class RecordRun:
     invocation_id: int
     k1: str
     process: BenchProcess = REAL_BENCH_PROCESS
+    threads: int | None = None
 
     def record_path(self, name: str) -> Path:
         return self.tmp_dir / f"{name}_b{self.bits}_n{self.count}.msq"
 
     def compress(self, backend: str, output: Path) -> subprocess.CompletedProcess[str]:
-        return self.process.run(
-            compress_args(
-                self.binary,
-                self.input_path,
-                output,
-                seed=self.seed,
-                bits=self.bits,
-                tensor_id=self.tensor_id,
-                invocation_id=self.invocation_id,
-                backend=backend,
-                k1=self.k1,
-            ),
+        args = compress_args(
+            self.binary,
+            self.input_path,
+            output,
+            seed=self.seed,
+            bits=self.bits,
+            tensor_id=self.tensor_id,
+            invocation_id=self.invocation_id,
+            backend=backend,
+            k1=self.k1,
         )
+        if backend == "cpu-avx2" and self.threads is not None:
+            args += ["--threads", str(self.threads)]
+        return self.process.run(args)
 
     def bench(
         self, backend: str, output: Path, extra_args: Sequence[str] = ()
@@ -108,6 +110,7 @@ def verify_correctness(
     tmp_dir: Path,
     process: BenchProcess = REAL_BENCH_PROCESS,
     k1: str = "reference",
+    threads: int | None = None,
 ) -> tuple[bool, dict[str, Any]]:
     """Gating check before timing each case.
 
@@ -130,6 +133,7 @@ def verify_correctness(
         invocation_id=invocation_id,
         k1=k1,
         process=process,
+        threads=threads,
     )
     try:
         cpu_comp_bytes, cpu_bench_bytes = check_cpu_reference(run)
@@ -231,7 +235,7 @@ def record_other_paths(run: RecordRun, paths: Sequence[BenchPath]) -> dict[Bench
         if path.boundary != COMPARATOR.boundary and not path.is_unordered
     }
     for path, record_path in bench_paths.items():
-        res_bench = run.bench(path.backend, record_path, path.extra_args)
+        res_bench = run.bench(path.backend, record_path, path.build_extra_args(threads=run.threads))
         if res_bench.returncode != 0:
             name = "CUDA " + path.key if path.backend == "cuda" else path.label
             raise CorrectnessFailure(

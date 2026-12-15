@@ -42,6 +42,7 @@ DEFAULT_CASE_ORDER_SEED = 612
 # Eleven publication paths require a Williams design of 22 balanced orders.
 DEFAULT_TRIALS = 22
 EXTENSION_BOUNDARIES = ("gpu-origin",)
+PUBLICATION_BOUNDARIES = EXTENSION_BOUNDARIES
 TRANSFER_POLICIES = ("pageable", "pinned")
 # All orderings stay affordable up to four paths; beyond that a Williams design
 # balances position and immediate predecessor in n (even) or 2n (odd) rows.
@@ -194,6 +195,30 @@ PINNED_PAIRS = (
     (AVX2_GPU_ORIGIN, AVX2_GPU_ORIGIN_PINNED),
     (CUDA_GPU_ORIGIN, CUDA_GPU_ORIGIN_PINNED),
 )
+
+
+def resolve_path_selection(
+    backends: Sequence[str],
+    boundaries: Sequence[str] | None,
+    transfer_policies: Sequence[str] | None,
+) -> tuple[list[str], list[str]]:
+    """Fill unset boundaries and policies: the publication matrix when CUDA is selected."""
+    publication = "cuda" in backends
+    resolved_boundaries: list[str] = (
+        list(boundaries)
+        if boundaries is not None
+        else list(PUBLICATION_BOUNDARIES)
+        if publication
+        else []
+    )
+    resolved_policies: list[str] = (
+        list(transfer_policies)
+        if transfer_policies is not None
+        else list(TRANSFER_POLICIES)
+        if publication
+        else ["pageable"]
+    )
+    return resolved_boundaries, resolved_policies
 
 
 def build_paths(

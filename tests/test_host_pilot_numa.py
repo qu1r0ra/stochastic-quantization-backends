@@ -1,0 +1,88 @@
+import contextlib
+import os
+from types import SimpleNamespace
+
+import pytest
+
+from stoquant import host, pilot
+
+
+def test_list_processes_excludes_own_pid_and_parent(monkeypatch):
+    own, parent = os.getpid(), os.getppid()
+    assert host._without_self([own, parent, 4242, 7]) == [4242, 7]
+
+
+def test_linux_list_processes_excludes_own_pid(monkeypatch):
+    if host.os.name == "nt":
+        pytest.skip("pgrep path is POSIX only")
+    out = f"{os.getpid()}\n{os.getppid()}\n99\n"
+    result = host.subprocess.CompletedProcess(args=["pgrep"], returncode=0, stdout=out, stderr="")
+    monkeypatch.setattr(host.subprocess, "run", lambda *_a, **_k: result)
+    assert host.list_processes("stoquant") == [99]
+
+
+@pytest.mark.parametrize("requested", [None, "default"])
+def test_linux_default_affinity_uses_gpu_numa_mask(monkeypatch, requested):
+    calls = []
+
+    def fake_numa(bus_id, inherited):
+        calls.append((bus_id, inherited))
+        return 0b1111, {"node": 1}
+
+    monkeypatch.setattr(host.os, "name", "posix")
+    monkeypatch.setattr(host, "get_process_affinity", lambda: 0xFF)
+    monkeypatch.setattr(host, "resolve_linux_gpu_numa_affinity", fake_numa)
+    monkeypatch.setattr(host, "process_affinity", lambda mask: contextlib.nullcontext())
+
+    with host.benchmark_process_affinity(
+        affinity_mask=requested, pci_bus_id="0000:01:00.0"
+    ) as info:
+        assert info["mask"] == 0b1111
+        assert info["numa"] == {"node": 1}
+        assert info["omp_env"] == {"OMP_PROC_BIND": "close", "OMP_PLACES": "cores"}
+    assert calls == [("0000:01:00.0", 0xFF)]
+
+
+def _stub_pilot(monkeypatch, attributes=None, raises=None):
+    monkeypatch.setattr(pilot, "collect_git_provenance", lambda root: {"code_revision": "x"})
+    monkeypatch.setattr(pilot, "find_binary", lambda *a, **k: SimpleNamespace(path="bin"))
+
+    def probe(root, *, git_prov):
+        if raises is not None:
+            raise raises
+        return SimpleNamespace(attributes=attributes)
+
+    monkeypatch.setattr(pilot, "query_device_attributes", probe)
+
+
+@pytest.mark.parametrize(
+    ("attributes", "raises"),
+    [({}, None), ({"pci_bus_id": ""}, None), (None, FileNotFoundError("missing probe"))],
+)
+def test_hub_pilot_fails_fast_without_a_pci_bus_id(monkeypatch, tmp_path, attributes, raises):
+    _stub_pilot(monkeypatch, attributes, raises)
+    with pytest.raises(RuntimeError, match="hub pilot"):
+        pilot.run_thread_pilot(root=tmp_path, platform_kind="hub", trials=1, reps=1)
+
+
+def test_hub_pilot_records_numa_and_omp_provenance(monkeypatch, tmp_path):
+    _stub_pilot(monkeypatch, {"pci_bus_id": "0000:01:00.0"})
+
+    @contextlib.contextmanager
+    def fake_affinity(*, affinity_mask=None, pci_bus_id=None):
+        assert pci_bus_id == "0000:01:00.0"
+        yield {"mask": 0b1111, "numa": {"node": 1}, "omp_env": {"OMP_PLACES": "cores"}}
+
+    monkeypatch.setattr(pilot, "benchmark_process_affinity", fake_affinity)
+    monkeypatch.setattr(
+        pilot,
+        "_run_candidates",
+        lambda *a, **k: [{"threads": 4, "mask": "default", "median_ms": 1.0}],
+    )
+    monkeypatch.setattr(pilot, "select_best_candidate", lambda c: c[0])
+
+    result = pilot.run_thread_pilot(root=tmp_path, platform_kind="hub", trials=1, reps=1)
+
+    assert result["pci_bus_id"] == "0000:01:00.0"
+    assert result["numa_info"] == {"node": 1}
+    assert result["omp_env"] == {"OMP_PLACES": "cores"}

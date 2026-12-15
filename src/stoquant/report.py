@@ -26,12 +26,19 @@ from stoquant.design import (
 from stoquant.plotting import pyplot
 from stoquant.schema import read_snapshot
 from stoquant.snapshot_store import derived_directory
-from stoquant.stats import (
-    compute_stage_medians,
-    direction_supported,
-    magnitude_supported,
-    rev2_supported,
-)
+from stoquant.stats import compute_stage_medians, direction_supported
+
+
+def magnitude_supported(stats):
+    """Stored magnitude flag; only snapshots from earlier revisions record it."""
+    value = stats.get("magnitude_supported")
+    return value if value is None or isinstance(value, bool) else bool(value)
+
+
+def rev2_supported(stats):
+    """Stored revision 2 claim flag; only snapshots from earlier revisions record it."""
+    return bool(stats.get("claim_supported_rev2", stats.get("claim_supported")))
+
 
 # "optimized" is the opt-in AVX2 CPU comparator (issue #22): an F1 line and a
 # descriptive F2 line only. It never enters T1, the crossovers or a claim.

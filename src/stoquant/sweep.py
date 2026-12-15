@@ -73,13 +73,8 @@ from stoquant.stats import (
     BOOTSTRAP_RULE,
     BOOTSTRAP_SEED,
     C2_VERDICT_RULE,
-    CLAIM_RULE_REV2,
     DIRECTION_RULE,
-    MAGNITUDE_RULE,
     QUANTILE_METHOD,
-    SPREAD_THRESHOLD,
-    STABILITY_PERCENTILES,
-    STABILITY_THRESHOLD,
     STAGE_KEYS,
     VERDICT_RULE,
     compare_case_group,
@@ -264,6 +259,7 @@ class Sweep:
                 tmp_dir=setup.temp_dir,
                 process=settings.bench_process,
                 k1=settings.k1,
+                threads=settings.threads,
             )
             cases = build_case_stubs(
                 setup,
@@ -672,6 +668,8 @@ def compute_case_group_statistics(cases: list[dict[str, Any]], paths: Sequence[B
         case["repetition_invocation_ids"] = first["repetition_invocation_ids"]
         case["warmup_invocation_ids"] = first["warmup_invocation_ids"]
         if "record_sha256" in first:
+            if any(run.get("record_sha256") != first["record_sha256"] for run in runs):
+                raise RuntimeError(f"{case['case_id']}: record_sha256 differs between trials")
             case["record_sha256"] = first["record_sha256"]
         if "scale_bits_hex" in first:
             case["scale_bits_hex"] = first["scale_bits_hex"]
@@ -681,6 +679,18 @@ def compute_case_group_statistics(cases: list[dict[str, Any]], paths: Sequence[B
         stats.update(compute_trial_stage_medians(runs))
         case["statistics"] = stats
         case["stage_medians_ms"] = compute_stage_medians(runs)
+
+    deterministic_digests = {
+        path.label: case["record_sha256"]
+        for path, case in zip(paths, cases, strict=True)
+        if not path.is_unordered
+        and case["correctness"]["status"] == "passed"
+        and "record_sha256" in case
+    }
+    if len(set(deterministic_digests.values())) > 1:
+        raise RuntimeError(
+            f"record_sha256 differs across deterministic paths: {deterministic_digests}"
+        )
 
     # Record unordered vs fixed-order digest/scale comparison without writing .msq files.
     by_label = {path.label: case for path, case in zip(paths, cases, strict=True)}
@@ -767,7 +777,6 @@ def write_case_outputs(
                 ("trial_median_min_ms", "trial_median_min_ms", 6),
                 ("trial_median_max_ms", "trial_median_max_ms", 6),
                 ("spread_ratio", "spread_ratio", 4),
-                ("spread_p90_p10", "spread_p90_p10", 4),
                 ("speedup_vs_cpu", "speedup_vs_c", 4),
                 ("speedup_low", "speedup_low", 4),
                 ("speedup_high", "speedup_high", 4),
@@ -778,21 +787,13 @@ def write_case_outputs(
                     value = stats[source]
                     if isinstance(value, (int, float)) and math.isfinite(value):
                         row[destination] = f"{value:.{precision}f}"
-            for source in ("stable", "unstable_rev2", "boundary_inversion"):
-                if source in stats:
-                    row[source] = csv_flag(stats[source])
-            for source in (
-                "baseline",
-                "verdict",
-                "direction_supported",
-                "magnitude_supported",
-                "claim_supported_rev2",
-            ):
+            if "boundary_inversion" in stats:
+                row["boundary_inversion"] = csv_flag(stats["boundary_inversion"])
+            for source in ("baseline", "verdict", "direction_supported"):
                 if source in stats:
                     row[source] = (
                         csv_flag(stats[source])
-                        if source
-                        in {"direction_supported", "magnitude_supported", "claim_supported_rev2"}
+                        if source == "direction_supported"
                         else stats[source]
                     )
         rows.append(row)
@@ -887,9 +888,12 @@ def write_manifest(
                     "cpu_avx2_threads": sorted(
                         {c["threads"] for c in case_results if "threads" in c}
                     ),
+                    "cpu_avx2_threads_requested": settings.threads,
                     "cpu_avx2_threads_rule": (
-                        "logical processors in the inherited affinity mask: the stoquant "
-                        "default on Windows, passed as --threads by the driver elsewhere"
+                        "--threads when given, applied to every AVX2 path; otherwise the "
+                        "logical processors in the inherited affinity mask (the stoquant "
+                        "default on Windows; on Linux the driver passes that count, capped "
+                        "at the native maximum, as --threads)"
                     ),
                 }
                 if settings.has_avx2
@@ -915,23 +919,18 @@ def write_manifest(
             "pooled": "median and IQR over all measured repetitions of all trials",
             "quantile_method": f"numpy.percentile(method='{QUANTILE_METHOD}')",
             "numpy_version": np.__version__,
-            "speedup_point": "baseline pooled median / candidate pooled median",
+            "speedup_point": (
+                "paired geometric mean exp(mean(log(baseline_t / candidate_t))) over trial medians"
+            ),
             "speedup_range": (
                 "[baseline min trial median / candidate max trial median, "
                 "baseline max trial median / candidate min trial median]"
             ),
-            "spread_ratio": "max trial median / min trial median",
-            "spread_threshold": SPREAD_THRESHOLD,
-            "spread_p90_p10": (
-                f"p{STABILITY_PERCENTILES[1]} / p{STABILITY_PERCENTILES[0]} of the trial medians"
-            ),
-            "stability_threshold": STABILITY_THRESHOLD,
+            "spread_ratio": "diagnostic only: max trial median / min trial median",
             "claim_rules": {
                 "verdict": VERDICT_RULE,
                 "c2_verdict": C2_VERDICT_RULE,
                 "direction_supported": DIRECTION_RULE,
-                "magnitude_supported": MAGNITUDE_RULE,
-                "claim_supported_rev2": CLAIM_RULE_REV2,
                 "baselines": BASELINE_RULE,
             },
             "bootstrap": {

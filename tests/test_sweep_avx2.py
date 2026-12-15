@@ -81,8 +81,7 @@ def test_avx2_path_is_descriptive_and_never_an_inversion():
     assert avx2["verdict"] == "faster"
     assert avx2["descriptive"] is True
     assert avx2["boundary_inversion"] is False
-    for key in ("direction_supported", "magnitude_supported", "claim_supported_rev2"):
-        assert avx2[key] is None
+    assert avx2["direction_supported"] is None
     # CUDA claims use cpu-avx2-optimized as their primary baseline; vs_comparator is descriptive.
     host = stats["cuda-host-origin"]
     assert host["baseline"] == "cpu-avx2-optimized"

@@ -18,6 +18,7 @@ from stoquant.design import (
     EXTENSION_BOUNDARIES,
     PILOT_PROFILE,
     TRANSFER_POLICIES,
+    resolve_path_selection,
 )
 from stoquant.inputs import DEFAULT_INPUT_SEED, INPUT_FAMILIES, MODEL_TENSOR_SETS
 from stoquant.matrix import run_benchmark_matrix
@@ -32,7 +33,8 @@ from stoquant.runner import (
 from stoquant.schema import read_manifest
 
 
-def main(argv: list[str] | None = None, prog: str | None = None) -> None:
+def parse_args(argv: list[str] | None = None, prog: str | None = None) -> argparse.Namespace:
+    """Parse and resolve the driver arguments; the defaults select the publication matrix."""
     parser = argparse.ArgumentParser(
         prog=prog, description="stoquant benchmark driver and snapshot creator"
     )
@@ -130,16 +132,22 @@ def main(argv: list[str] | None = None, prog: str | None = None) -> None:
         type=str,
         nargs="*",
         choices=EXTENSION_BOUNDARIES,
-        default=[],
-        help="Publication extension boundaries to add to the revision 3 paths",
+        default=None,
+        help=(
+            "Extension boundaries (default: gpu-origin with the cuda backend, otherwise none; "
+            "pass the flag with no values for none)"
+        ),
     )
     parser.add_argument(
         "--transfer-policies",
         type=str,
         nargs="+",
         choices=TRANSFER_POLICIES,
-        default=["pageable"],
-        help="Host transfer policies for transfer boundaries; pinned needs pageable",
+        default=None,
+        help=(
+            "Host transfer policies (default: pageable and pinned with the cuda backend, "
+            "otherwise pageable); pinned needs pageable"
+        ),
     )
     parser.add_argument(
         "--input-family",
@@ -197,6 +205,14 @@ def main(argv: list[str] | None = None, prog: str | None = None) -> None:
         parser.error("--counts values must be unique")
     if len(set(args.bits)) != len(args.bits):
         parser.error("bit widths must be unique")
+    args.boundaries, args.transfer_policies = resolve_path_selection(
+        args.backends, args.boundaries, args.transfer_policies
+    )
+    return args
+
+
+def main(argv: list[str] | None = None, prog: str | None = None) -> None:
+    args = parse_args(argv, prog)
     profile = PILOT_PROFILE if args.pilot else COURSE_PROFILE if args.course else None
     root = layout.ROOT
 

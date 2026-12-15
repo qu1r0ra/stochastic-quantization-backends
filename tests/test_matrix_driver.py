@@ -71,8 +71,6 @@ def test_driver_cpu_only_produces_valid_snapshot(tmp_path):
         "verdict",
         "c2_verdict",
         "direction_supported",
-        "magnitude_supported",
-        "claim_supported_rev2",
         "baselines",
     }
     assert manifest["statistics_method"]["bootstrap"]["seed"] == BOOTSTRAP_SEED
@@ -141,6 +139,8 @@ def test_driver_tiny_matrix_produces_valid_snapshot(tmp_path):
         counts=[1024, 2048],
         bit_widths=[4, 8],
         backends=["cpu", "cuda"],
+        boundaries=[],
+        transfer_policies=["pageable"],
         warmups=1,
         reps=2,
         trials=2,
@@ -211,7 +211,8 @@ def test_driver_tiny_matrix_produces_valid_snapshot(tmp_path):
     all_orders = trial_orders(build_paths(["cpu", "cuda"]), 24)
     assert len({tuple(o) for o in all_orders}) == 24
     method = manifest["statistics_method"]
-    assert method["spread_threshold"] == 1.25
+    assert "spread_threshold" not in method
+    assert method["speedup_point"].startswith("paired geometric mean")
     assert "linear" in method["quantile_method"]
 
     # Inputs provenance
@@ -348,9 +349,6 @@ def test_driver_tiny_matrix_produces_valid_snapshot(tmp_path):
             assert stats["verdict"] in ("faster", "slower", "inconclusive")
             assert stats["speedup_ci_low"] <= stats["speedup_ci_high"]
             assert isinstance(stats["direction_supported"], bool)
-            assert isinstance(stats["magnitude_supported"], bool)
-            assert isinstance(stats["claim_supported_rev2"], bool)
-            assert stats["direction_supported"] or not stats["magnitude_supported"]
 
         if case_data["timing_boundary"] == "resident-graph":
             assert "vs_resident" in case_data["statistics"]
@@ -361,7 +359,6 @@ def test_driver_tiny_matrix_produces_valid_snapshot(tmp_path):
             assert vs_res["speedup_ci_low"] <= vs_res["speedup_ci_high"]
             assert vs_res["verdict"] in ("faster", "slower", "inconclusive")
             assert isinstance(vs_res["direction_supported"], bool)
-            assert isinstance(vs_res["magnitude_supported"], bool)
 
     # 3. Summary CSV
     csv_path = snapshot_dir / manifest["summary_csv"]
@@ -504,6 +501,8 @@ def test_driver_forced_failure_marks_failed_without_speed_figures(tmp_path):
         counts=[1024],
         bit_widths=[4],
         backends=["cpu", "cuda"],
+        boundaries=[],
+        transfer_policies=["pageable"],
         warmups=1,
         reps=2,
         trials=2,
@@ -546,8 +545,6 @@ def test_driver_forced_failure_marks_failed_without_speed_figures(tmp_path):
         assert row["speedup_vs_c"] == ""
         assert row["verdict"] == ""
         assert row["direction_supported"] == ""
-        assert row["magnitude_supported"] == ""
-        assert row["claim_supported_rev2"] == ""
 
 
 def test_malformed_timed_response_fails_snapshot_and_cli(tmp_path, monkeypatch, capsys):
@@ -608,7 +605,7 @@ def test_malformed_timed_response_fails_snapshot_and_cli(tmp_path, monkeypatch, 
     with (output / "summary.csv").open(encoding="utf-8") as stream:
         row = next(csv.DictReader(stream))
     assert row["speedup_vs_c"] == ""
-    assert row["claim_supported_rev2"] == ""
+    assert "claim_supported_rev2" not in row
 
 
 def test_driver_refuses_to_overwrite_existing_snapshot(tmp_path):
