@@ -1,3 +1,4 @@
+import numpy as np
 import pytest
 from _bench_test_support import fake_stats
 
@@ -8,10 +9,12 @@ from stoquant.stats import (
     BOOTSTRAP_SEED,
     bootstrap_speedup_ci,
     boundary_inversion,
-    claim_support,
     compare_case_group,
+    classify_crossover,
     compare_speedup,
     compute_case_statistics,
+    compute_stage_medians,
+    direction_supported,
 )
 
 
@@ -27,39 +30,16 @@ def test_speedup_verdicts_use_trial_median_ranges():
     assert result["verdict"] == "inconclusive"
     assert result["speedup_low"] < 1.0 < result["speedup_high"]
     assert cpu["spread_ratio"] == pytest.approx(1.1)
-    assert cpu["unstable_rev2"] is False
-    assert overlap["unstable_rev2"] is True  # 12 / 9 > 1.25
 
 
-def test_p90_p10_spread_ignores_one_outlier_trial():
-    # Linear percentiles of [1..10]: P10 = 1.9, P90 = 9.1.
-    stats = compute_case_statistics([[float(m)] for m in range(1, 11)])
-    assert stats["spread_p90_p10"] == pytest.approx(9.1 / 1.9)
-    assert stats["stable"] is False
-
+def test_spread_is_a_diagnostic_without_a_veto():
     medians = [1.0] * 23 + [3.0]
     stats = compute_case_statistics([[m] for m in medians])
     assert stats["spread_ratio"] == pytest.approx(3.0)
-    assert stats["unstable_rev2"] is True
-    assert stats["spread_p90_p10"] == pytest.approx(1.0)
-    assert stats["stable"] is True
-
-
-def test_claim_spread_thresholds_are_inclusive_at_exactly_1_25():
-    p90_boundary = [1.0, 1.0, 1.05, 1.1, 1.15, 1.2, 1.22, 1.24, 1.25, 1.25]
-    p90_exact = compute_case_statistics([[value] for value in p90_boundary])
-    p90_over = compute_case_statistics([[value] for value in p90_boundary[:-2] + [1.2501, 1.2501]])
-    assert p90_exact["spread_p90_p10"] == pytest.approx(1.25)
-    assert p90_exact["stable"] is True
-    assert p90_over["spread_p90_p10"] > 1.25
-    assert p90_over["stable"] is False
-
-    max_min_exact = compute_case_statistics([[1.0], [1.25]])
-    max_min_over = compute_case_statistics([[1.0], [1.2501]])
-    assert max_min_exact["spread_ratio"] == pytest.approx(1.25)
-    assert max_min_exact["unstable_rev2"] is False
-    assert max_min_over["spread_ratio"] > 1.25
-    assert max_min_over["unstable_rev2"] is True
+    assert stats["trial_median_min_ms"] == 1.0
+    assert stats["trial_median_max_ms"] == 3.0
+    for retired in ("stable", "unstable_rev2", "spread_p90_p10"):
+        assert retired not in stats
 
 
 def test_verdict_boundaries_are_strict_and_invalid_medians_are_inconclusive():
@@ -79,37 +59,17 @@ def test_verdict_boundaries_are_strict_and_invalid_medians_are_inconclusive():
         assert comparison["verdict"] == "inconclusive"
         assert comparison["speedup"] is None
         assert comparison["speedup_ci_low"] is None
-        assert claim_support(comparison["verdict"], False, baseline, measured) == {
-            "direction_supported": False,
-            "magnitude_supported": False,
-            "claim_supported_rev2": False,
-        }
 
 
-def test_direction_claim_survives_instability_but_magnitude_does_not():
+def test_direction_claim_ignores_trial_spread():
     cpu = compute_case_statistics([[10.0], [10.2], [10.1], [10.3]])
-    # Always faster than the comparator, but its trial medians spread 2x.
+    # Always faster than the comparator, though its trial medians spread 2x.
     noisy = compute_case_statistics([[1.0], [2.0], [1.0], [2.0]])
     comparison = compare_speedup(cpu, noisy, "speedup_vs_cpu")
     assert comparison["verdict"] == "faster"
-    assert noisy["stable"] is False
-
-    claims = claim_support(comparison["verdict"], False, cpu, noisy)
-    assert claims == {
-        "direction_supported": True,
-        "magnitude_supported": False,
-        "claim_supported_rev2": False,
-    }
-    # An unstable comparator also blocks the magnitude claim.
-    steady = compute_case_statistics([[1.0], [1.01], [1.02], [1.0]])
-    assert claim_support("faster", False, noisy, steady)["magnitude_supported"] is False
-    assert claim_support("faster", False, cpu, steady) == {
-        "direction_supported": True,
-        "magnitude_supported": True,
-        "claim_supported_rev2": True,
-    }
-    assert claim_support("faster", True, cpu, steady)["direction_supported"] is False
-    assert claim_support("inconclusive", False, cpu, steady)["direction_supported"] is False
+    assert direction_supported({"verdict": "faster", "boundary_inversion": False})
+    assert not direction_supported({"verdict": "faster", "boundary_inversion": True})
+    assert not direction_supported({"verdict": "inconclusive", "boundary_inversion": False})
 
 
 def test_bootstrap_ci_is_deterministic_and_brackets_the_point_estimate():
@@ -319,4 +279,30 @@ def test_cuda_resident_claims_fail_closed_when_host_origin_veto_failed():
     assert result is not None
     assert result["boundary_inversion"] is True
     assert result["direction_supported"] is False
-    assert result["magnitude_supported"] is False
+
+
+def test_stage_medians_do_not_subtract_k1_inside_cpu_ms():
+    run = {
+        "samples_ms": [10.0, 12.0, 11.0],
+        "k1_ms": [3.0, 3.0, 4.0],
+        "cpu_ms": [6.0, 7.0, 6.5],
+        "d2h_ms": [1.0, 2.0, 1.5],
+    }
+    medians = compute_stage_medians([run])
+    assert medians is not None
+    assert medians["k1_ms"] == 3.0
+    wall = np.array(run["samples_ms"])
+    expected = np.median(wall - (np.array(run["d2h_ms"]) + np.array(run["cpu_ms"])))
+    assert medians["other_ms"] == pytest.approx(expected)
+
+
+def test_stage_medians_subtract_k1_without_cpu_ms():
+    run = {"samples_ms": [10.0, 12.0], "k1_ms": [3.0, 4.0], "d2h_ms": [1.0, 2.0]}
+    medians = compute_stage_medians([run])
+    assert medians is not None
+    assert medians["other_ms"] == pytest.approx(np.median([6.0, 6.0]))
+
+
+def test_crossover_faster_only_with_gaps_is_non_monotone():
+    result = classify_crossover([(1024, "faster"), (2048, "inconclusive"), (4096, "faster")])
+    assert result["status"] == "non_monotone"

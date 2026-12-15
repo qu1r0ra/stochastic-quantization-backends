@@ -31,9 +31,6 @@ class SummaryRow(TypedDict):
     trial_median_min_ms: str
     trial_median_max_ms: str
     spread_ratio: str
-    spread_p90_p10: str
-    stable: str
-    unstable_rev2: str
     baseline: str
     speedup_vs_c: str
     speedup_low: str
@@ -43,8 +40,6 @@ class SummaryRow(TypedDict):
     verdict: str
     boundary_inversion: str
     direction_supported: str
-    magnitude_supported: str
-    claim_supported_rev2: str
     input_family: str
     input_key: str
 
@@ -67,9 +62,6 @@ SUMMARY_FIELDS = [
     "trial_median_min_ms",
     "trial_median_max_ms",
     "spread_ratio",
-    "spread_p90_p10",
-    "stable",
-    "unstable_rev2",
     "baseline",
     "speedup_vs_c",
     "speedup_low",
@@ -79,8 +71,6 @@ SUMMARY_FIELDS = [
     "verdict",
     "boundary_inversion",
     "direction_supported",
-    "magnitude_supported",
-    "claim_supported_rev2",
     "input_family",
     "input_key",
 ]

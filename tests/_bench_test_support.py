@@ -45,6 +45,4 @@ def fake_stats(median: float) -> dict:
         "trial_median_min_ms": median * 0.99,
         "trial_median_max_ms": median * 1.01,
         "trial_medians_ms": [median * 0.99, median, median * 1.01],
-        "stable": True,
-        "unstable_rev2": False,
     }

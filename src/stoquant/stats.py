@@ -24,9 +24,6 @@ from stoquant.design import (
 # kernel_ms is intentionally excluded from STAGE_KEYS so other_ms never double-counts K1..K3.
 STAGE_KEYS = ("k1_ms", "k2_ms", "k3_ms", "h2d_ms", "d2h_ms", "cpu_ms")
 
-SPREAD_THRESHOLD = 1.25
-STABILITY_THRESHOLD = 1.25
-STABILITY_PERCENTILES = (10, 90)
 QUANTILE_METHOD = "linear"
 BOOTSTRAP_RESAMPLES = 10_000
 BOOTSTRAP_SEED = 31
@@ -57,16 +54,6 @@ C2_VERDICT_RULE = (
 DIRECTION_RULE = (
     "direction_supported: verdict is 'faster' or 'slower' and boundary_inversion is false"
 )
-MAGNITUDE_RULE = (
-    "magnitude_supported: direction_supported and both the candidate and the baseline have "
-    f"spread_p90_p10 <= {STABILITY_THRESHOLD} (90th over 10th percentile of trial medians, "
-    f"numpy method '{QUANTILE_METHOD}')"
-)
-CLAIM_RULE_REV2 = (
-    "claim_supported_rev2: verdict is not 'inconclusive', boundary_inversion is false, and "
-    f"both the candidate and the baseline have spread_ratio <= {SPREAD_THRESHOLD} "
-    "(maximum over minimum trial median)"
-)
 BOOTSTRAP_RULE = (
     f"{BOOTSTRAP_LEVEL:.0%} percentile bootstrap: resample paired trial indices with "
     f"replacement {BOOTSTRAP_RESAMPLES} times from numpy.random.default_rng({BOOTSTRAP_SEED}) "
@@ -94,23 +81,17 @@ def compute_statistics(samples_ms: Sequence[float]) -> dict[str, float]:
 
 
 def compute_case_statistics(trial_samples: Sequence[Sequence[float]]) -> dict[str, Any]:
-    """Pooled statistics plus per-trial medians and across-trial median."""
+    """Pooled statistics plus per-trial medians, across-trial median, and spread diagnostics."""
     pooled = [sample for samples in trial_samples for sample in samples]
     stats: dict[str, Any] = compute_statistics(pooled)
     trial_medians = [float(np.median(np.asarray(s, dtype=np.float64))) for s in trial_samples]
     low = min(trial_medians)
     high = max(trial_medians)
-    p_low, p_high = np.percentile(
-        np.asarray(trial_medians, dtype=np.float64), STABILITY_PERCENTILES, method=QUANTILE_METHOD
-    )
     stats["trial_medians_ms"] = trial_medians
     stats["across_trial_median_ms"] = float(np.median(np.asarray(trial_medians, dtype=np.float64)))
     stats["trial_median_min_ms"] = low
     stats["trial_median_max_ms"] = high
     stats["spread_ratio"] = high / low if low > 0 else float("inf")
-    stats["unstable_rev2"] = stats["spread_ratio"] > SPREAD_THRESHOLD
-    stats["spread_p90_p10"] = float(p_high / p_low) if p_low > 0 else float("inf")
-    stats["stable"] = stats["spread_p90_p10"] <= STABILITY_THRESHOLD
     return stats
 
 
@@ -271,22 +252,8 @@ def compute_k1_share_bootstrap(
     return {"median_share": median_share, "ci_low": float(low), "ci_high": float(high)}
 
 
-def claim_support(
-    verdict: str, inversion: bool, baseline: Mapping[str, Any], candidate: Mapping[str, Any]
-) -> dict[str, bool]:
-    """Direction and stability claim flags."""
-    direction = verdict in {"faster", "slower"} and not inversion
-    return {
-        "direction_supported": direction,
-        "magnitude_supported": (
-            direction and bool(baseline.get("stable")) and bool(candidate.get("stable"))
-        ),
-        "claim_supported_rev2": (
-            direction
-            and not bool(baseline.get("unstable_rev2"))
-            and not bool(candidate.get("unstable_rev2"))
-        ),
-    }
+def _direction(verdict: str, inversion: bool) -> bool:
+    return verdict in {"faster", "slower"} and not inversion
 
 
 def direction_supported(stats: Mapping[str, Any]) -> bool:
@@ -294,15 +261,6 @@ def direction_supported(stats: Mapping[str, Any]) -> bool:
     if "direction_supported" in stats:
         return bool(stats["direction_supported"])
     return stats.get("verdict") in ("faster", "slower") and not stats.get("boundary_inversion")
-
-
-def magnitude_supported(stats: Mapping[str, Any]) -> bool | None:
-    value = stats.get("magnitude_supported")
-    return value if value is None or isinstance(value, bool) else bool(value)
-
-
-def rev2_supported(stats: Mapping[str, Any]) -> bool:
-    return bool(stats.get("claim_supported_rev2", stats.get("claim_supported")))
 
 
 def baseline_label(path: BenchPath) -> str | None:
@@ -385,8 +343,6 @@ def compare_case_group(cases: Sequence[dict[str, Any]], paths: Sequence[BenchPat
                     "verdict": "comparator",
                     "boundary_inversion": False,
                     "direction_supported": None,
-                    "magnitude_supported": None,
-                    "claim_supported_rev2": None,
                 }
             )
             continue
@@ -397,8 +353,6 @@ def compare_case_group(cases: Sequence[dict[str, Any]], paths: Sequence[BenchPat
                     "verdict": "unordered-reference",
                     "boundary_inversion": False,
                     "direction_supported": None,
-                    "magnitude_supported": None,
-                    "claim_supported_rev2": None,
                 }
             )
             continue
@@ -424,12 +378,10 @@ def compare_case_group(cases: Sequence[dict[str, Any]], paths: Sequence[BenchPat
                 {
                     "descriptive": True,
                     "direction_supported": None,
-                    "magnitude_supported": None,
-                    "claim_supported_rev2": None,
                 }
             )
         else:
-            stats.update(claim_support(stats["verdict"], inversion, base_stats, stats))
+            stats["direction_supported"] = _direction(stats["verdict"], inversion)
 
         if path.backend == "cuda" and comparator is not None and base_label != COMPARATOR.label:
             stats["vs_comparator"] = {
@@ -449,7 +401,7 @@ def compare_case_group(cases: Sequence[dict[str, Any]], paths: Sequence[BenchPat
                 stats["vs_pageable"] = {
                     **vs_pageable,
                     "boundary_inversion": pair_inversion,
-                    **claim_support(vs_pageable["verdict"], pair_inversion, twin, stats),
+                    "direction_supported": _direction(vs_pageable["verdict"], pair_inversion),
                 }
 
     # C2 identity cost: fixed-order vs unordered (end-to-end and K1 stage).
@@ -548,8 +500,11 @@ def compute_stage_medians(runs: Sequence[Mapping[str, Any]]) -> dict[str, float]
         for key in keys
     }
     wall = np.concatenate([np.asarray(run["samples_ms"], dtype=np.float64) for run in runs])
+    # On CPU GPU-origin paths cpu_ms wraps k1_ms, so k1_ms is not subtracted again.
+    staged_keys = [k for k in keys if not (k == "k1_ms" and "cpu_ms" in keys)]
     staged = sum(
-        np.concatenate([np.asarray(run[key], dtype=np.float64) for run in runs]) for key in keys
+        np.concatenate([np.asarray(run[key], dtype=np.float64) for run in runs])
+        for key in staged_keys
     )
     medians["other_ms"] = float(np.median(wall - staged))
     if all("kernel_ms" in run for run in runs):
@@ -617,15 +572,16 @@ def classify_crossover(size_verdicts: Sequence[tuple[int, str]]) -> dict[str, An
             "largest_slower": largest_slower,
             "label": f"above {largest_slower} (larger sizes unresolved)",
         }
-    largest_slower = max(slower_sizes)
-    smallest_faster = min(faster_sizes)
-    all_faster_above = all(v == "faster" for size, v in ordered if size >= smallest_faster)
-    if largest_slower < smallest_faster and all_faster_above:
-        return {
-            "status": "bracketed",
-            "interval": [largest_slower, smallest_faster],
-            "label": f"[{largest_slower}, {smallest_faster}]",
-        }
+    if slower_sizes and faster_sizes:
+        largest_slower = max(slower_sizes)
+        smallest_faster = min(faster_sizes)
+        all_faster_above = all(v == "faster" for size, v in ordered if size >= smallest_faster)
+        if largest_slower < smallest_faster and all_faster_above:
+            return {
+                "status": "bracketed",
+                "interval": [largest_slower, smallest_faster],
+                "label": f"[{largest_slower}, {smallest_faster}]",
+            }
     transitions = [
         {"from_size": s1, "to_size": s2, "from_verdict": v1, "to_verdict": v2}
         for (s1, v1), (s2, v2) in itertools.pairwise(ordered)

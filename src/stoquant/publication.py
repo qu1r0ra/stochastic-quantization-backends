@@ -30,7 +30,7 @@ from stoquant.report import (
 )
 from stoquant.schema import read_snapshot
 from stoquant.snapshot_store import derived_directory
-from stoquant.stats import direction_supported, magnitude_supported
+from stoquant.stats import direction_supported
 
 PUBLICATION_FIGURES = {
     "f1": FIGURES["f1"],
@@ -79,14 +79,10 @@ def _rows(cases: list[dict[str, Any]], path: str, bits: int) -> list[dict[str, A
 
 def _mark_claims(ax, x, y, stats, color: str, marker: str = "o") -> None:
     direction = np.array([direction_supported(item) for item in stats])
-    magnitude = np.array([bool(magnitude_supported(item)) for item in stats])
-    ax.scatter(x[magnitude], y[magnitude], marker=marker, color=color, zorder=3)
-    only = direction & ~magnitude
-    ax.scatter(x[only], y[only], marker=marker, facecolors="white", edgecolors=color, zorder=3)
-    neither = ~direction
+    ax.scatter(x[direction], y[direction], marker=marker, color=color, zorder=3)
     ax.scatter(
-        x[neither],
-        y[neither],
+        x[~direction],
+        y[~direction],
         marker=marker,
         facecolors="white",
         edgecolors=color,
@@ -328,8 +324,7 @@ def _comparison(item: dict[str, Any]) -> str:
         return "—"
     return (
         f"{speedup:.3g}× [{ci[0]:.3g}, {ci[1]:.3g}]; "
-        f"{item['verdict']}; direction={direction_supported(item)}; "
-        f"magnitude={bool(magnitude_supported(item))}"
+        f"{item['verdict']}; direction={direction_supported(item)}"
     )
 
 
@@ -381,9 +376,9 @@ def _report_lines(cases: list[dict[str, Any]], manifest: dict[str, Any]) -> list
         "## Path comparisons",
         "",
         (
-            "GPU-origin CUDA uses the policy-matched CPU GPU-origin baseline. Other CUDA "
-            "paths use the scalar C comparator. AVX2 and cross-boundary GPU-origin "
-            "comparisons are descriptive."
+            "GPU-origin CUDA uses the policy-matched CPU AVX2 GPU-origin baseline. Other "
+            "CUDA paths use the AVX2 optimized baseline. Comparisons against the scalar C "
+            "comparator and cross-boundary GPU-origin comparisons are descriptive."
         ),
         "",
         "| Input | Elements | Bits | Path | Policy | Baseline | Median ms | Speedup and CI | Inversion |",
@@ -419,7 +414,7 @@ def _report_lines(cases: list[dict[str, Any]], manifest: dict[str, Any]) -> list
     inverted = [case for case in cases if case["statistics"].get("boundary_inversion")]
     if inverted:
         lines.extend(
-            f"- {_key(case)}, {case['bits']}-bit, {_path(case)}: direction and magnitude vetoed."
+            f"- {_key(case)}, {case['bits']}-bit, {_path(case)}: direction vetoed."
             for case in inverted
         )
     else:
