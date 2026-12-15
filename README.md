@@ -2,7 +2,7 @@
 
 Scalar CPU, AVX2, and CUDA backends for stochastic quantization, with tests and benchmark tooling.
 
-The backends compress dense FP32 vectors with norm-scaled stochastic quantization. The scalar C and CUDA backends use the same fixed reduction order and random-number mapping, so their compressed records can be compared byte for byte.
+The backends compress dense FP32 vectors with norm-scaled stochastic quantization. The scalar C, AVX2, and CUDA backends use the same fixed reduction order and random-number mapping, so their compressed records can be compared byte for byte.
 
 This repository contains no benchmark results. Regenerate them with the commands in [Reproduce the benchmark](#reproduce-the-benchmark).
 
@@ -10,7 +10,7 @@ This repository contains no benchmark results. Regenerate them with the commands
 
 Stochastic quantization replaces FP32 values with compact, randomly rounded codes and reconstructs approximations using a shared scale. Each magnitude is scaled, then rounded to one of its two neighboring integers with a probability determined by its fractional part. In exact arithmetic, reconstruction equals the original value in expectation. Finite-precision and empirical checks are separate questions.
 
-The benchmark driver compares the backends at 4 and 8 bits on dense synthetic vectors. The default grid covers 17 power-of-two sizes from 2^10 to 2^26 elements. The [benchmark protocol](docs/benchmark-protocol.md) defines the paths, timing boundaries, and evidence rules.
+The benchmark driver compares the backends at 4 and 8 bits on three synthetic input families: dense vectors, sparse vectors, and tensors with ResNet-18 shapes. The dense and sparse grids cover 17 power-of-two sizes from 2^10 to 2^26 elements. The [benchmark protocol](docs/benchmark-protocol.md) defines the paths, timing boundaries, and evidence rules.
 
 ## Input, process, and output
 
@@ -31,10 +31,10 @@ In the diagrams, red denotes threads, green denotes thread blocks, and blue deno
 
 ### Design choices and record identity
 
-- **Fixed reduction order.** Floating-point addition is not associative, so K1 uses one pairwise tree over 256-element blocks on both backends. The scale is then identical on CPU and CUDA, and the records can be compared byte for byte.
+- **Fixed reduction order.** Floating-point addition is not associative, so K1 uses one pairwise tree over 256-element blocks on every backend. The scale is then identical on CPU and CUDA, and the records can be compared byte for byte.
 - **Counter-based random numbers.** Philox derives each four-element group's random words from the seed and identifiers alone. Rounding choices do not depend on thread scheduling or launch geometry.
 - **Packing on the GPU.** K3 packs the codes before they leave the device. Copying unpacked codes back would lengthen the transfer that the host-origin path counts.
-- **Scalar baseline.** The baseline is single-threaded, unvectorized C. It is a sequential reference point, not the fastest available CPU implementation.
+- **Two CPU baselines.** The multithreaded AVX2 backend is the primary CPU baseline for the CUDA paths. The scalar comparator is single-threaded, unvectorized C and gives a sequential reference point.
 
 ## Build, verify, and run
 
@@ -82,10 +82,10 @@ uv run python -m stoquant bench-matrix --pilot
 uv run python -m stoquant bench-matrix
 ```
 
-The default command runs the 17-size grid (`2^10` to `2^26` elements) at 4 and 8 bits on the 11 pre-registered paths, 374 cases in total. Keep dense inputs and default paths for standard evidence runs. Readiness checks cover available memory, competing processes, clean Git state, and GPU clock-event reasons. Pilots and readiness overrides are non-evidence. Preserve manifests, build and source provenance, input hashes, correctness results, raw samples, and `summary.csv` unchanged.
+The default command runs the 17-size grid (`2^10` to `2^26` elements) at 4 and 8 bits on the 11 pre-registered paths, 374 cases in total. A standard evidence run uses the default paths, and the study runs each input family (`dense`, `sparse`, `model`) as its own snapshot. Readiness checks cover available memory, competing processes, clean Git state, and GPU clock-event reasons. Pilots and readiness overrides are non-evidence. Preserve manifests, build and source provenance, input hashes, correctness results, raw samples, and `summary.csv` unchanged.
 
 Verification covers prescribed-scale and random-word cases, CPU and CUDA bytes and scales, FP64 reconstruction bounds, and empirical means across seeds. It also checks Philox known-answer vectors, stream mapping, malformed records, nonfinite and overflow rejection, saturation, zero, and odd lengths at both widths.
 
 ## Limitations
 
-This measures synthetic-vector compression and reconstruction. It does not measure training accuracy, convergence, network transmission, or federated-learning benefit. Ideal-arithmetic unbiasedness differs from finite-precision and empirical checks. Scalar C speedups do not establish an advantage over every optimized CPU implementation. Resident timings exclude transfers. A run on another machine establishes only the behavior it exercised.
+This measures synthetic-vector compression and reconstruction. It does not measure training accuracy, convergence, network transmission, or federated-learning benefit. Ideal-arithmetic unbiasedness differs from finite-precision and empirical checks. Speedups against the AVX2 baseline do not establish an advantage over every optimized CPU implementation. Resident timings exclude transfers. A run on another machine establishes only the behavior it exercised.

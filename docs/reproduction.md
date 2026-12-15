@@ -180,7 +180,7 @@ just bench-matrix
 just bench-matrix --backends cpu cpu-avx2
 
 # Input families (non-dense snapshots get a -<family> suffix)
-just bench-matrix --input-family sparse --counts 1024 16384 262144 4194304
+just bench-matrix --input-family sparse
 just bench-matrix --input-family model --model-tensors distinct
 
 # Render F1-F4 and report.md (crossover, T1) into derived/ (dense cases only)
