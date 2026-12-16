@@ -71,7 +71,7 @@ BENCH_COMMON = [
     "--backends", "cpu", "cuda", "cpu-avx2",
     "--boundaries", "gpu-origin",
     "--transfer-policies", "pageable", "pinned",
-    "--trials", "10", "--reps", "3", "--warmup", "1",
+    "--trials", "22", "--reps", "3", "--warmup", "1",
     *NO_WARMUP,
     "--allow-dirty", "--ignore-readiness",
 ]  # fmt: skip

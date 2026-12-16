@@ -12,7 +12,13 @@ from _bench_response_support import bench_payload, process_result
 
 from stoquant.design import build_paths
 from stoquant.runner import FakeBenchProcess, RealBenchProcess, run_bench_process
-from stoquant.sweep import SweepOrder, SweepSettings, run_trials, warm_up_case
+from stoquant.sweep import (
+    SweepOrder,
+    SweepSettings,
+    compare_unordered_trials,
+    run_trials,
+    warm_up_case,
+)
 
 
 def test_real_process_times_out_with_a_clear_error():
@@ -525,6 +531,69 @@ def test_trial_failure_preserves_the_complete_correctness_gate():
     assert case["correctness"]["gate_error_message"] == gate["error_message"]
     assert case["correctness"]["failure_phase"] == "trial"
     assert case["correctness"]["error_message"] == "stoquant bench failed: native trial failed"
+
+
+def test_trials_record_one_gpu_reading_after_the_last_process_of_each_trial(monkeypatch):
+    readings = iter([{"pstate": "P0", "n": str(i)} for i in range(2)])
+    monkeypatch.setattr("stoquant.sweep.query_gpu_state", lambda **_: next(readings))
+    paths = build_paths(["cpu", "cpu-avx2"])
+    trial_orders = [[0, 1], [1, 0]]
+    results = [
+        process_result(
+            bench_payload(
+                count=8,
+                bits=8,
+                backend=path.backend,
+                seed=42,
+                warmups=1,
+                reps=1,
+                extra_args=path.extra_args,
+            )
+        )
+        for trial_order in trial_orders
+        for path in (paths[index] for index in trial_order)
+    ]
+    settings = SimpleNamespace(
+        cuda=True,
+        k1="reference",
+        compression_seed=42,
+        pci_bus_id=None,
+        reps=1,
+        paths=paths,
+        bench_process=FakeBenchProcess(results),
+    )
+    gate = {"status": "passed"}
+    cases = [
+        {
+            "case_id": f"case{i}",
+            "count": 8,
+            "correctness": dict(gate),
+            "warmup": 1,
+            "trial_runs": [],
+        }
+        for i in range(2)
+    ]
+    order = SweepOrder(trial_orders, [["a", "b"], ["b", "a"]], [], None, None)
+
+    run_trials(
+        cases, Path("stoquant.exe"), Path("input.f32"), 8, order, cast(SweepSettings, settings)
+    )
+
+    first, second = cases[0]["trial_runs"], cases[1]["trial_runs"]
+    assert "gpu_state_after_trial" not in first[0]
+    assert "gpu_state_after_trial" not in second[1]
+    assert second[0]["gpu_state_after_trial"]["n"] == "0"
+    assert first[1]["gpu_state_after_trial"]["n"] == "1"
+
+
+def test_unordered_comparison_reports_none_when_a_digest_is_missing():
+    fixed = {"record_sha256": "aa", "scale_bits_hex": "00000000"}
+    unordered = {"trial_record_sha256": [None], "trial_scale_bits_hex": [None]}
+    assert compare_unordered_trials(fixed, unordered) == {
+        "bytes_match": None,
+        "scale_match": None,
+        "scale_ulp_diff": None,
+    }
 
 
 @pytest.mark.parametrize("field", ["header_bytes", "payload_bytes"])

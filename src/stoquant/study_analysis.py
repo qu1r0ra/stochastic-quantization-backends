@@ -159,7 +159,7 @@ def _replicate_c2_stage(
     r2_unord_ms: float | None,
 ) -> dict[str, Any]:
     v1 = str(r1_stage.get("verdict", "inconclusive")) if r1_stage else "inconclusive"
-    ratio1 = r1_stage.get("ratio") if r1_stage else None
+    ratio1 = r1_stage.get("overhead_ratio") if r1_stage else None
     ci_low1 = r1_stage.get("ci_low") if r1_stage else None
     ci_high1 = r1_stage.get("ci_high") if r1_stage else None
     if r2_stage is None:
@@ -177,7 +177,7 @@ def _replicate_c2_stage(
             "magnitude_drift": False,
         }
     v2 = str(r2_stage.get("verdict", "inconclusive"))
-    ratio2 = r2_stage.get("ratio")
+    ratio2 = r2_stage.get("overhead_ratio")
     rep = compare_replicated_runs(
         v1,
         v2,
@@ -456,6 +456,12 @@ def _analyze_c3(
 
 PREREGISTERED_TRIALS = 22
 PREREGISTERED_REPS = 30
+# Literals, not the sweep defaults, so a changed default cannot redefine the registration.
+PREREGISTERED_SEEDS = {
+    "case_order_seed": 612,
+    "input_seed": 2026,
+    "compression_seed": 42,
+}
 
 
 def _validate_run(
@@ -478,7 +484,16 @@ def _validate_run(
             f"{label}: trials and reps differ from the pre-registered "
             f"{PREREGISTERED_TRIALS} x {PREREGISTERED_REPS}"
         )
+    for seed_key, seed in PREREGISTERED_SEEDS.items():
+        if parameters.get(seed_key) != seed:
+            raise ValueError(f"{label}: {seed_key} differs from the pre-registered {seed}")
     paths = parameters.get("paths") or []
+    if set(paths) != {path.label for path in PUBLICATION_PATHS} or len(paths) != len(
+        PUBLICATION_PATHS
+    ):
+        raise ValueError(
+            f"{label}: paths differ from the {len(PUBLICATION_PATHS)} pre-registered paths"
+        )
     present = {(_input_key(c), int(c["count"]), int(c["bits"]), _path_label(c)) for c in cases}
     missing = [
         f"{cell[0]}/{cell[1]}/{cell[2]}b/{path}"
@@ -498,21 +513,28 @@ def _validate_pair(manifest1: dict[str, Any], manifest2: dict[str, Any]) -> None
     """Refuse two runs that do not share revision, parameters, machine, toolchain, and masks."""
     git1 = manifest1.get("git_provenance", {})
     git2 = manifest2.get("git_provenance", {})
-    if git1.get("code_revision") != git2.get("code_revision"):
+    # Two runs that both lack a field must not count as agreeing on it.
+    if not git1.get("code_revision") or git1.get("code_revision") != git2.get("code_revision"):
         raise ValueError("code_revision differs between runs")
     parameters1 = manifest1.get("matrix_parameters")
     if parameters1 != manifest2.get("matrix_parameters"):
         raise ValueError("matrix_parameters differ between runs")
     for key in ("hardware", "toolkit_and_driver"):
-        if manifest1.get(key) != manifest2.get(key):
+        if not manifest1.get(key) or manifest1.get(key) != manifest2.get(key):
             raise ValueError(f"{key} differs between runs")
     stamp1 = manifest1.get("build_stamp") or {}
     stamp2 = manifest2.get("build_stamp") or {}
-    if any(stamp1.get(key) != stamp2.get(key) for key in ("revision", "binary_sha256")):
+    if any(
+        not stamp1.get(key) or stamp1.get(key) != stamp2.get(key)
+        for key in ("revision", "binary_sha256")
+    ):
         raise ValueError("build_stamp differs between runs")
     affinity1 = (manifest1.get("run_conditions") or {}).get("affinity") or {}
     affinity2 = (manifest2.get("run_conditions") or {}).get("affinity") or {}
-    if any(affinity1.get(key) != affinity2.get(key) for key in ("mask", "avx2_mask")):
+    # "mask" is always recorded; "avx2_mask" is legitimately None when no AVX2 mask was set.
+    if not affinity1.get("mask") or any(
+        affinity1.get(key) != affinity2.get(key) for key in ("mask", "avx2_mask")
+    ):
         raise ValueError("affinity masks differ between runs")
 
 

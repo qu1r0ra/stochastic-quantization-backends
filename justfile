@@ -236,7 +236,7 @@ test-cuda: build-cuda build-cuda-fault build-cuda-api-test build-stream-probe
 figures snapshot *args:
     uv run python -m stoquant figures "{{snapshot}}" {{args}}
 
-# Build the CUDA-enabled tool and run the full benchmark matrix
+# Build the CUDA-enabled tool and run the full benchmark matrix with ntfy notifications (needs .env)
 [windows]
 bench-matrix *args: build-cuda build-stream-probe
     uv run python -m stoquant.notify -- python -m stoquant bench-matrix {{args}}
@@ -244,6 +244,15 @@ bench-matrix *args: build-cuda build-stream-probe
 [unix]
 bench-matrix *args: build-cuda build-stream-probe
     uv run python -m stoquant.notify -- python -m stoquant bench-matrix {{args}}
+
+# Build the CUDA-enabled tool and run the full benchmark matrix without notifications
+[windows]
+bench-matrix-plain *args: build-cuda build-stream-probe
+    uv run python -m stoquant bench-matrix {{args}}
+
+[unix]
+bench-matrix-plain *args: build-cuda build-stream-probe
+    uv run python -m stoquant bench-matrix {{args}}
 
 # Build the CUDA-enabled tool and run the Layer 3 expectation suite and its figure
 [windows]

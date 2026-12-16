@@ -167,7 +167,7 @@ An evidence sweep refuses to start unless the readiness check passes: at least 4
 
 ### Running the benchmark matrix
 
-`just bench-matrix` requires the local ntfy settings and sends a preflight notification before it starts the benchmark driver. Notification setup does not change the benchmark protocol or results.
+`just bench-matrix` requires the local ntfy settings and sends a preflight notification before it starts the benchmark driver. Copy `.env.example` to `.env` and fill in `NTFY_TOPIC` and `NTFY_TOKEN` to use it. `just bench-matrix-plain` runs the same driver and takes the same arguments without notifications. Notification setup does not change the benchmark protocol or results.
 
 ```powershell
 # Pilot: four sizes (2^10, 2^14, 2^20, 2^26), both bit widths, into results/pilots/ (never evidence)
@@ -202,7 +202,7 @@ Snapshots are stored in `results/<local-date>-<short_rev>/`. Writers create `<na
 The matrix run also writes `run-plan.json` for progress notifications. Raw files include:
 - `manifest.json`: Run-level provenance including git revision and dirty state, hardware, the verified `build_stamp` and build commands from `just --dry-run build-cuda`, CUDA toolkit, driver, transfer policies (`transfer_policies`, `["pageable"]` by default), the measured `paths` and `trial_design`, GPU state before and after the warm-up and after the run, the case order and its seed, trial orders, the statistics method and claim rule, input hashes, the affinity mask, readiness facts, the memory threshold, power plan and HAGS state, and `evidence` with its `non_evidence_reasons`.
 - `summary.csv`: Per-case `boundary`, `transfer_policy`, `path_label`, and `baseline`, pooled median and IQR, `k1_median_ms` and `kernel_median_ms`, trial-median range, the diagnostic `spread_ratio`, `speedup_vs_c` with its range, paired geometric-mean bootstrap CI and verdict, and the `boundary_inversion` and `direction_supported` flags.
-- `case_*.json`: Per-trial raw samples (`trial_runs[].samples_ms`, `k1_ms`, `k2_ms`, `k3_ms`, for host-origin `h2d_ms` and `d2h_ms`, for GPU-origin `d2h_ms`, and for CPU GPU-origin `cpu_ms`) with each trial's path order and invocation identifiers, the case's `execution_index`, pooled samples, statistics, `stage_medians_ms`, configuration, and correctness validation results.
+- `case_*.json`: Per-trial raw samples (`trial_runs[].samples_ms`, `k1_ms`, `k2_ms`, `k3_ms`, for host-origin `h2d_ms` and `d2h_ms`, for GPU-origin `d2h_ms`, and for CPU GPU-origin `cpu_ms`) with each trial's path order and invocation identifiers, the case's `execution_index`, pooled samples, statistics, `stage_medians_ms`, configuration, and correctness validation results. CUDA runs also record one GPU clock, power and thermal reading per trial in `gpu_state_after_trial`, on the last path run of that trial. The reading is for analysis only and never affects a verdict.
 - `msvc_vectorization_report.txt`: MSVC `/Qvec-report:2` diagnostics from recompiling the comparator sources with the exact benchmarked host flags; the command is at the top of the file. Linux runs write `gcc_vectorization_report*.txt` from `-fopt-info-vec` instead.
 
 After a run, view the summary table of the newest snapshot:
@@ -225,7 +225,7 @@ just equivalence compare
 
 `capture` writes `build/equivalence/<sha>.json` under the primary checkout (the parent of the git common directory), so every worktree shares it. It refuses to overwrite an existing baseline and refuses a tree with modified tracked files unless given `--allow-dirty`. `compare` reads the only stored baseline, or the one named by `--baseline` (a file path or a commit prefix in the store), and never writes to the store. Once the store holds several baselines, name one with `--baseline <commit-prefix>`. Both accept `--store DIR`.
 
-A change that moves a loop or deletes a function shifts the MSVC vectorization-report counts the fingerprint records, so `compare` fails on those leaves alone. After confirming that only those counts differ, record the deviation in the change description, run `just equivalence capture` on the branch head, and check it with `compare --baseline <sha>`.
+The live runs use 22 trials, the smallest count the 11-path Williams design accepts. A baseline captured before that change used 10 trials, so recapture it before the next `compare`. A change that moves a loop or deletes a function shifts the MSVC vectorization-report counts the fingerprint records, so `compare` fails on those leaves alone. After confirming that only those counts differ, record the deviation in the change description, run `just equivalence capture` on the branch head, and check it with `compare --baseline <sha>`.
 
 Each run fingerprints:
 

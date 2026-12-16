@@ -72,7 +72,7 @@ Matching hashes show that the C and CUDA backends produced the same record for t
 
 ### Reproduce the benchmark
 
-The benchmark driver can be called directly, without the notification setup used by the `just bench-matrix` wrapper. Run the commands from a clean, committed tree. The pilot is not evidence. Review the pilot output and readiness checks before you start a full sweep.
+`just bench-matrix-plain` and `uv run python -m stoquant bench-matrix` run the benchmark driver without the notification setup used by the `just bench-matrix` wrapper. Run the commands from a clean, committed tree. The pilot is not evidence. Review the pilot output and readiness checks before you start a full sweep.
 
 ```powershell
 just build-cuda
