@@ -24,9 +24,12 @@ from stoquant.design import (
     CUDA_HOST_ORIGIN_PINNED,
     CUDA_RESIDENT,
     CUDA_RESIDENT_UNORDERED,
+    DEFAULT_CASE_ORDER_SEED,
     PUBLICATION_PATHS,
     BenchPath,
 )
+from stoquant.inputs import DEFAULT_INPUT_SEED
+from stoquant.runner import DEFAULT_COMPRESSION_SEED
 from stoquant.schema import read_snapshot
 from stoquant.snapshot_store import derived_directory
 from stoquant.stats import (
@@ -456,6 +459,11 @@ def _analyze_c3(
 
 PREREGISTERED_TRIALS = 22
 PREREGISTERED_REPS = 30
+PREREGISTERED_SEEDS = {
+    "case_order_seed": DEFAULT_CASE_ORDER_SEED,
+    "input_seed": DEFAULT_INPUT_SEED,
+    "compression_seed": DEFAULT_COMPRESSION_SEED,
+}
 
 
 def _validate_run(
@@ -478,7 +486,16 @@ def _validate_run(
             f"{label}: trials and reps differ from the pre-registered "
             f"{PREREGISTERED_TRIALS} x {PREREGISTERED_REPS}"
         )
+    for seed_key, seed in PREREGISTERED_SEEDS.items():
+        if parameters.get(seed_key) != seed:
+            raise ValueError(f"{label}: {seed_key} differs from the pre-registered {seed}")
     paths = parameters.get("paths") or []
+    if set(paths) != {path.label for path in PUBLICATION_PATHS} or len(paths) != len(
+        PUBLICATION_PATHS
+    ):
+        raise ValueError(
+            f"{label}: paths differ from the {len(PUBLICATION_PATHS)} pre-registered paths"
+        )
     present = {(_input_key(c), int(c["count"]), int(c["bits"]), _path_label(c)) for c in cases}
     missing = [
         f"{cell[0]}/{cell[1]}/{cell[2]}b/{path}"
@@ -498,17 +515,21 @@ def _validate_pair(manifest1: dict[str, Any], manifest2: dict[str, Any]) -> None
     """Refuse two runs that do not share revision, parameters, machine, toolchain, and masks."""
     git1 = manifest1.get("git_provenance", {})
     git2 = manifest2.get("git_provenance", {})
-    if git1.get("code_revision") != git2.get("code_revision"):
+    # Two runs that both lack a field must not count as agreeing on it.
+    if not git1.get("code_revision") or git1.get("code_revision") != git2.get("code_revision"):
         raise ValueError("code_revision differs between runs")
     parameters1 = manifest1.get("matrix_parameters")
     if parameters1 != manifest2.get("matrix_parameters"):
         raise ValueError("matrix_parameters differ between runs")
     for key in ("hardware", "toolkit_and_driver"):
-        if manifest1.get(key) != manifest2.get(key):
+        if not manifest1.get(key) or manifest1.get(key) != manifest2.get(key):
             raise ValueError(f"{key} differs between runs")
     stamp1 = manifest1.get("build_stamp") or {}
     stamp2 = manifest2.get("build_stamp") or {}
-    if any(stamp1.get(key) != stamp2.get(key) for key in ("revision", "binary_sha256")):
+    if any(
+        not stamp1.get(key) or stamp1.get(key) != stamp2.get(key)
+        for key in ("revision", "binary_sha256")
+    ):
         raise ValueError("build_stamp differs between runs")
     affinity1 = (manifest1.get("run_conditions") or {}).get("affinity") or {}
     affinity2 = (manifest2.get("run_conditions") or {}).get("affinity") or {}

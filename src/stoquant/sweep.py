@@ -598,6 +598,7 @@ def run_trials(
     # replicates of an identical workload.
     k1 = settings.k1
     for trial_index, trial_order in enumerate(order.orders):
+        last_run: dict[str, Any] | None = None
         for position, path_index in enumerate(trial_order):
             case = cases[path_index]
             if case["correctness"]["status"] != "passed":
@@ -643,6 +644,14 @@ def run_trials(
                 if key in native_payload:
                     run[key] = native_payload[key]
             case["trial_runs"].append(run)
+            last_run = run
+        if last_run is not None and getattr(settings, "cuda", False):
+            # One record-only reading per trial, after its last process. It never
+            # feeds a verdict, and one reading per trial keeps idle gaps short.
+            pci_bus_id = getattr(settings, "pci_bus_id", None)
+            last_run["gpu_state_after_trial"] = (
+                query_gpu_state(pci_bus_id=pci_bus_id) if pci_bus_id else query_gpu_state()
+            )
 
 
 def compare_unordered_trials(

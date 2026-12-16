@@ -120,6 +120,9 @@ def _write_synthetic_snapshot(
             "reps": 30,
             "paths": [path.label for path in PUBLICATION_PATHS],
             "cpu_avx2_threads_requested": 6,
+            "case_order_seed": 612,
+            "input_seed": 2026,
+            "compression_seed": 42,
         },
         "run_conditions": {
             "evidence": True,
@@ -312,6 +315,11 @@ def _edit_manifest(root: Path, edit: Any) -> None:
         (lambda m: m["matrix_parameters"].update(trials=3), "pre-registered"),
         (lambda m: m["matrix_parameters"].update(reps=5), "pre-registered"),
         (lambda m: m.pop("run_conditions"), "not an evidence run"),
+        (lambda m: m["matrix_parameters"].update(input_seed=7), "input_seed"),
+        (lambda m: m["matrix_parameters"].update(case_order_seed=7), "case_order_seed"),
+        (lambda m: m["matrix_parameters"].pop("compression_seed"), "compression_seed"),
+        (lambda m: m["matrix_parameters"]["paths"].pop(), "pre-registered paths"),
+        (lambda m: m["matrix_parameters"]["paths"].append("cpu-extra"), "pre-registered paths"),
     ],
 )
 def test_analysis_rejects_a_single_run_that_is_not_complete_evidence(tmp_path, edit, message):
@@ -356,6 +364,25 @@ def test_analysis_rejects_a_missing_cell_or_short_trial_list(tmp_path):
 def test_analysis_rejects_runs_that_differ_in_conditions(tmp_path, edit, message):
     run1 = _two_cell_snapshot(tmp_path / "run1")
     run2 = _two_cell_snapshot(tmp_path / "run2")
+    _edit_manifest(run2, edit)
+    with pytest.raises(ValueError, match=message):
+        analyze_snapshots(run1, run2)
+
+
+@pytest.mark.parametrize(
+    ("edit", "message"),
+    [
+        (lambda m: m["git_provenance"].pop("code_revision"), "code_revision"),
+        (lambda m: m.pop("hardware"), "hardware"),
+        (lambda m: m.pop("toolkit_and_driver"), "toolkit_and_driver"),
+        (lambda m: m["build_stamp"].pop("binary_sha256"), "build_stamp"),
+        (lambda m: m.pop("build_stamp"), "build_stamp"),
+    ],
+)
+def test_analysis_rejects_runs_that_both_lack_a_field(tmp_path, edit, message):
+    run1 = _two_cell_snapshot(tmp_path / "run1")
+    run2 = _two_cell_snapshot(tmp_path / "run2")
+    _edit_manifest(run1, edit)
     _edit_manifest(run2, edit)
     with pytest.raises(ValueError, match=message):
         analyze_snapshots(run1, run2)

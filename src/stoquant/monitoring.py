@@ -83,7 +83,10 @@ def parse_monitoring_config(
     missing = [key for key, value in (("NTFY_TOPIC", topic), ("NTFY_TOKEN", token)) if not value]
     if require_notifications and missing:
         raise ConfigurationError(
-            "Missing ntfy configuration: " + ", ".join(missing) + ". Set them in a local .env file."
+            "Missing ntfy configuration: "
+            + ", ".join(missing)
+            + ". Set them in a local .env file (see .env.example)"
+            + " or run `just bench-matrix-plain`."
         )
     if not require_notifications and (topic is None) != (token is None):
         # A partially configured notifier is an error even when the caller only
