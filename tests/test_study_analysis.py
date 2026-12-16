@@ -228,6 +228,8 @@ def test_replicated_analysis_wires_c1_c2_c3_and_crossovers(tmp_path: Path) -> No
     )
     assert c2_gpu_small["end_to_end"]["verdict"] == "overhead"
     assert c2_gpu_small["k1"]["verdict"] == "overhead"
+    assert c2_gpu_small["end_to_end"]["run1_ratio"] == pytest.approx(1.11, rel=0.05)
+    assert c2_gpu_small["k1"]["run1_ratio"] == pytest.approx(1.5, rel=0.05)
     assert c2_gpu_small["run1_bytes_match"] is False
 
     # C3 crossovers: cuda-resident is bracketed [1024, 4096];

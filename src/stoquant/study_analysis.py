@@ -162,7 +162,7 @@ def _replicate_c2_stage(
     r2_unord_ms: float | None,
 ) -> dict[str, Any]:
     v1 = str(r1_stage.get("verdict", "inconclusive")) if r1_stage else "inconclusive"
-    ratio1 = r1_stage.get("ratio") if r1_stage else None
+    ratio1 = r1_stage.get("overhead_ratio") if r1_stage else None
     ci_low1 = r1_stage.get("ci_low") if r1_stage else None
     ci_high1 = r1_stage.get("ci_high") if r1_stage else None
     if r2_stage is None:
@@ -180,7 +180,7 @@ def _replicate_c2_stage(
             "magnitude_drift": False,
         }
     v2 = str(r2_stage.get("verdict", "inconclusive"))
-    ratio2 = r2_stage.get("ratio")
+    ratio2 = r2_stage.get("overhead_ratio")
     rep = compare_replicated_runs(
         v1,
         v2,
