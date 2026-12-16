@@ -533,7 +533,10 @@ def _validate_pair(manifest1: dict[str, Any], manifest2: dict[str, Any]) -> None
         raise ValueError("build_stamp differs between runs")
     affinity1 = (manifest1.get("run_conditions") or {}).get("affinity") or {}
     affinity2 = (manifest2.get("run_conditions") or {}).get("affinity") or {}
-    if any(affinity1.get(key) != affinity2.get(key) for key in ("mask", "avx2_mask")):
+    # "mask" is always recorded; "avx2_mask" is legitimately None when no AVX2 mask was set.
+    if not affinity1.get("mask") or any(
+        affinity1.get(key) != affinity2.get(key) for key in ("mask", "avx2_mask")
+    ):
         raise ValueError("affinity masks differ between runs")
 
 

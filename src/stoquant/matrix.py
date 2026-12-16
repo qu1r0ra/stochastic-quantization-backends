@@ -119,8 +119,9 @@ def run_benchmark_matrix(
         try:
             probe = query_device_attributes(root, git_prov=git_prov)
             raw_bus = probe.attributes.get("pci_bus_id")
-            if isinstance(raw_bus, str) and raw_bus:
-                pci_bus_id = raw_bus
+            if not isinstance(raw_bus, str) or not raw_bus:
+                raise ValueError("device probe reported no pci_bus_id")
+            pci_bus_id = raw_bus
         except (FileNotFoundError, RuntimeError, OSError, TypeError, ValueError) as exc:
             print(
                 f"Warning: could not read the GPU PCI bus ID ({exc}); "

@@ -230,6 +230,8 @@ def test_replicated_analysis_wires_c1_c2_c3_and_crossovers(tmp_path: Path) -> No
     assert c2_gpu_small["k1"]["verdict"] == "overhead"
     assert c2_gpu_small["end_to_end"]["run1_ratio"] == pytest.approx(1.11, rel=0.05)
     assert c2_gpu_small["k1"]["run1_ratio"] == pytest.approx(1.5, rel=0.05)
+    assert c2_gpu_small["end_to_end"]["run2_ratio"] is not None
+    assert c2_gpu_small["k1"]["run2_ratio"] is not None
     assert c2_gpu_small["run1_bytes_match"] is False
 
     # C3 crossovers: cuda-resident is bracketed [1024, 4096];
@@ -379,6 +381,8 @@ def test_analysis_rejects_runs_that_differ_in_conditions(tmp_path, edit, message
         (lambda m: m.pop("toolkit_and_driver"), "toolkit_and_driver"),
         (lambda m: m["build_stamp"].pop("binary_sha256"), "build_stamp"),
         (lambda m: m.pop("build_stamp"), "build_stamp"),
+        (lambda m: m["run_conditions"]["affinity"].pop("mask"), "affinity"),
+        (lambda m: m["run_conditions"].pop("affinity"), "affinity"),
     ],
 )
 def test_analysis_rejects_runs_that_both_lack_a_field(tmp_path, edit, message):
