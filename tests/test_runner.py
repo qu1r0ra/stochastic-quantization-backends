@@ -557,6 +557,7 @@ def test_trials_record_one_gpu_reading_after_the_last_process_of_each_trial(monk
         cuda=True,
         k1="reference",
         compression_seed=42,
+        pci_bus_id=None,
         reps=1,
         paths=paths,
         bench_process=FakeBenchProcess(results),

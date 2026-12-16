@@ -645,13 +645,10 @@ def run_trials(
                     run[key] = native_payload[key]
             case["trial_runs"].append(run)
             last_run = run
-        if last_run is not None and getattr(settings, "cuda", False):
+        if last_run is not None and settings.cuda:
             # One record-only reading per trial, after its last process. It never
             # feeds a verdict, and one reading per trial keeps idle gaps short.
-            pci_bus_id = getattr(settings, "pci_bus_id", None)
-            last_run["gpu_state_after_trial"] = (
-                query_gpu_state(pci_bus_id=pci_bus_id) if pci_bus_id else query_gpu_state()
-            )
+            last_run["gpu_state_after_trial"] = query_gpu_state(pci_bus_id=settings.pci_bus_id)
 
 
 def compare_unordered_trials(

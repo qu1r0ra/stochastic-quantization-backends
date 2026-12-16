@@ -24,12 +24,9 @@ from stoquant.design import (
     CUDA_HOST_ORIGIN_PINNED,
     CUDA_RESIDENT,
     CUDA_RESIDENT_UNORDERED,
-    DEFAULT_CASE_ORDER_SEED,
     PUBLICATION_PATHS,
     BenchPath,
 )
-from stoquant.inputs import DEFAULT_INPUT_SEED
-from stoquant.runner import DEFAULT_COMPRESSION_SEED
 from stoquant.schema import read_snapshot
 from stoquant.snapshot_store import derived_directory
 from stoquant.stats import (
@@ -459,10 +456,11 @@ def _analyze_c3(
 
 PREREGISTERED_TRIALS = 22
 PREREGISTERED_REPS = 30
+# Literals, not the sweep defaults, so a changed default cannot redefine the registration.
 PREREGISTERED_SEEDS = {
-    "case_order_seed": DEFAULT_CASE_ORDER_SEED,
-    "input_seed": DEFAULT_INPUT_SEED,
-    "compression_seed": DEFAULT_COMPRESSION_SEED,
+    "case_order_seed": 612,
+    "input_seed": 2026,
+    "compression_seed": 42,
 }
 
 
